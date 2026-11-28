@@ -36,6 +36,20 @@ final class BlockFunctions {
             push(L, io.github.kupfermeister.lullaby.nms.CustomBlocks.declare(io.github.kupfermeister.lullaby.nms.BreakSpeed.on(), slots::get));
             return 1;
         });
+        // Named entities register_block{ } shows at a block (nms/BlockParts.java): world slot, x, y, z. block_parts:
+        // their names, one per line (nil: chunk not loaded); block_part_modify: name, the fields as a wire table.
+        add(lua, "block_parts", L -> {
+            List<String> names = io.github.kupfermeister.lullaby.nms.BlockParts.names(slots.get(slot(L, 1)), (int) L.toInteger(2),
+                    (int) L.toInteger(3), (int) L.toInteger(4));
+            if (names == null) return 0;
+            push(L, String.join("\n", names));
+            return 1;
+        });
+        add(lua, "block_part_modify", L -> {
+            L.push(io.github.kupfermeister.lullaby.nms.BlockParts.modify(slots.get(slot(L, 1)), (int) L.toInteger(2), (int) L.toInteger(3),
+                    (int) L.toInteger(4), string(L, 5), Wire.read(L.toBuffer(6)), slots::get));
+            return 1;
+        });
         // The block fields of a state (nms/BlockFields.java): lines "name TAB kind TAB value"; and their names.
         add(lua, "block_state_fields", L -> {
             push(L, io.github.kupfermeister.lullaby.nms.BlockFields.readAll(net.minecraft.world.level.block.Block.stateById((int) L.toInteger(1))));

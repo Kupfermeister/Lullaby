@@ -39,6 +39,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockDamageEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.Plugin;
 
@@ -78,7 +79,7 @@ public final class BreakSpeed {
 
     // vanilla's mining state in ServerPlayerGameMode (private fields; read every tick for players mining)
     private static final Field DESTROYING = field("isDestroyingBlock"), POS = field("destroyPos"), START = field("destroyProgressStart"),
-            TICKS = field("gameTicks");
+            TICKS = field("gameTicks"), DIRECTION = field("destroyDirection");
 
     private static Field field(String name) {
         try {
@@ -98,6 +99,30 @@ public final class BreakSpeed {
         on = true;
         Bukkit.getPluginManager().registerEvent(PlayerJoinEvent.class, JOINS, EventPriority.LOWEST, (listener, e) -> {
             if (e instanceof PlayerJoinEvent join) hook(((org.bukkit.craftbukkit.entity.CraftPlayer) join.getPlayer()).getHandle());
+        }, plugin);
+        // A block with another hardness in this world (register_block{ world = }): vanilla decides at the first hit
+        // whether it breaks at once from the block's own hardness. Here that decision uses the world's: at once ->
+        // vanilla's insta break; not at once although vanilla would -> vanilla's start is stopped and its mining
+        // fields set as vanilla sets them, so the tick below mines it.
+        Bukkit.getPluginManager().registerEvent(BlockDamageEvent.class, JOINS, EventPriority.LOWEST, (listener, e) -> {
+            if (!(e instanceof BlockDamageEvent b)) return;
+            ServerPlayer player = ((org.bukkit.craftbukkit.entity.CraftPlayer) b.getPlayer()).getHandle();
+            BlockPos pos = new BlockPos(b.getBlock().getX(), b.getBlock().getY(), b.getBlock().getZ());
+            BlockState state = player.level().getBlockState(pos);
+            if (!CustomBlocks.hasWorldHardness(player.level(), state)) return;
+            boolean atOnce = CustomBlocks.destroyProgress(state, player, pos) >= 1.0F;
+            if (atOnce || !b.getInstaBreak()) {
+                b.setInstaBreak(atOnce);
+                return;
+            }
+            b.setCancelled(true);
+            try {
+                DESTROYING.setBoolean(player.gameMode, true);
+                POS.set(player.gameMode, pos);
+                DIRECTION.set(player.gameMode, net.minecraft.core.Direction.valueOf(b.getBlockFace().name()));
+            } catch (IllegalAccessException ex) {
+                throw new IllegalStateException(ex);
+            }
         }, plugin);
         // A break the game didn't do itself: vanilla sends the break effects to everyone but the breaker.
         Bukkit.getPluginManager().registerEvent(BlockBreakEvent.class, JOINS, EventPriority.MONITOR, (listener, e) -> {
@@ -119,6 +144,7 @@ public final class BreakSpeed {
         if (!on) return;
         on = false;
         HandlerList.unregisterAll(JOINS);
+        STAGES.clear();
         MINING.clear();
         for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) {
             Channel channel = player.connection.connection.channel;
@@ -157,6 +183,18 @@ public final class BreakSpeed {
     /** Per player mining a server-mined block: the crack stage it was sent last (-1: none) and where. */
     private static final Map<ServerPlayer, long[]> MINING = new IdentityHashMap<>();
 
+    /**
+     * Breaker entity number → the crack stage the server works out, for blocks with a world's own hardness: vanilla's
+     * crack packets to the other players carry the stage from the block's own hardness, so their stage field is set
+     * to this one (CustomBlocks' hook). Read on Netty's threads.
+     */
+    private static final Map<Integer, Integer> STAGES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The server's crack stage for this breaker, or null (vanilla's is right). Any thread. */
+    static Integer stage(int breaker) {
+        return STAGES.get(breaker);
+    }
+
     /** Called every tick (Lullaby's tick job). Costs a few field reads per online player while it is on. */
     public static void tick() {
         if (!on) return;
@@ -168,6 +206,7 @@ public final class BreakSpeed {
                 BlockPos pos = (BlockPos) POS.get(mode);
                 BlockState state = destroying ? player.level().getBlockStateIfLoaded(pos) : null;
                 if (state == null || player.getAbilities().instabuild) {
+                    STAGES.remove(player.getId());
                     if (last != null) {
                         player.connection.send(new ClientboundBlockDestructionPacket(crackId(player), BlockPos.of(last[1]), -1));
                         MINING.remove(player);
@@ -175,15 +214,18 @@ public final class BreakSpeed {
                     continue;
                 }
                 int ticks = TICKS.getInt(mode) - START.getInt(mode);
-                float progress = state.getDestroyProgress(player, player.level(), pos) * (ticks + 1);
+                float progress = CustomBlocks.destroyProgress(state, player, pos) * (ticks + 1); // a world's own hardness too
                 if (progress >= 1.0F) {
                     DESTROYING.setBoolean(mode, false);
+                    STAGES.remove(player.getId());
                     player.connection.send(new ClientboundBlockDestructionPacket(crackId(player), pos, -1));
                     MINING.remove(player);
                     if (!mode.destroyBlock(pos)) player.connection.send(new ClientboundBlockUpdatePacket(pos, player.level().getBlockState(pos)));
                     continue;
                 }
                 int stage = Math.min(9, (int) (progress * 10.0F));
+                if (CustomBlocks.hasWorldHardness(player.level(), state)) STAGES.put(player.getId(), stage);
+                else STAGES.remove(player.getId());
                 if (last == null || last[0] != stage || last[1] != pos.asLong()) {
                     player.connection.send(new ClientboundBlockDestructionPacket(crackId(player), pos, stage));
                     MINING.put(player, new long[] {stage, pos.asLong()});
@@ -192,7 +234,10 @@ public final class BreakSpeed {
                 throw new IllegalStateException(e);
             }
         }
-        MINING.keySet().removeIf(ServerPlayer::hasDisconnected);
+        MINING.keySet().removeIf(p -> {
+            if (p.hasDisconnected()) STAGES.remove(p.getId());
+            return p.hasDisconnected();
+        });
     }
 
     /**

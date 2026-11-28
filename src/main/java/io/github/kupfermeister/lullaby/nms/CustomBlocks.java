@@ -56,6 +56,7 @@ import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+import net.minecraft.network.protocol.game.ClientboundBlockDestructionPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelEventPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
@@ -149,14 +150,15 @@ public final class CustomBlocks {
     }
 
     /**
-     * One entity shown at each block: its type and entity data (from a blueprint), and where it sits from the block's
+     * One entity shown at each block: its name (null: none; modify_block_part{ } finds it by name), its type and
+     * entity data (from a blueprint), and where it sits from the block's
      * center (x, y, z in blocks) as the block faces north (facing property) or stands at rotation 0 (rotation property).
      */
-    record Part(EntityType<?> type, List<SynchedEntityData.DataValue<?>> data, double x, double y, double z) {
+    record Part(String name, EntityType<?> type, List<SynchedEntityData.DataValue<?>> data, double x, double y, double z) {
     }
 
     /** A Part placed for one block state: the offset and the entity's yaw and pitch turned with the block. */
-    record Placed(EntityType<?> type, List<SynchedEntityData.DataValue<?>> data, double x, double y, double z, float yaw, float pitch) {
+    record Placed(String name, EntityType<?> type, List<SynchedEntityData.DataValue<?>> data, double x, double y, double z, float yaw, float pitch) {
     }
 
     /**
@@ -223,6 +225,63 @@ public final class CustomBlocks {
 
     public static Custom byBlock(Block block) {
         return BY_BLOCK.get(block);
+    }
+
+    /** The state's part of that name (register_block{ } entity), or null. Any thread. */
+    static Placed part(BlockState state, String name) {
+        Maps m = maps;
+        Placed[] parts = m == null ? null : m.attach(Block.getId(state));
+        if (parts != null && name != null) for (Placed p : parts) if (name.equals(p.name)) return p;
+        return null;
+    }
+
+    /** The names of the state's named parts, in the order register_block{ } gave them. */
+    static List<String> partNames(BlockState state) {
+        Maps m = maps;
+        Placed[] parts = m == null ? null : m.attach(Block.getId(state));
+        List<String> out = new ArrayList<>();
+        if (parts != null) for (Placed p : parts) if (p.name != null) out.add(p.name);
+        return out;
+    }
+
+    /** A part changed (BlockParts): every player in the world whose game shows it gets vanilla's entity data packet. */
+    static void showPartChange(ServerLevel level, BlockPos pos, String name, List<SynchedEntityData.DataValue<?>> all) {
+        for (ServerPlayer player : level.players()) {
+            Channel channel = player.connection.connection.channel;
+            if (channel == null) continue;
+            ChannelHandlerContext ctx = channel.pipeline().context(NAME);
+            if (ctx == null || !(ctx.handler() instanceof ClientHook hook)) continue;
+            BlockPos at = pos.immutable();
+            channel.eventLoop().execute(() -> hook.partChanged(ctx, at, name, all));
+        }
+    }
+
+    // ---- per-world hardness (register_block{ world = ... }), with custom_hardness on ----
+
+    /** world → hardness by state number (NaN: the block's own). Swapped whole at each load; main thread reads it. */
+    private static Map<ResourceKey<Level>, float[]> worldHardness = Map.of();
+
+    /** Whether the state has another hardness in that world than its own. Main thread. */
+    public static boolean hasWorldHardness(Level level, BlockState state) {
+        float[] h = worldHardness.get(level.dimension());
+        int id = Block.getId(state);
+        return h != null && id >= 0 && id < h.length && !Float.isNaN(h[id]);
+    }
+
+    /**
+     * Mining progress per tick, as vanilla works it out (BlockBehaviour.getDestroyProgress: the player's speed on the
+     * block over its hardness, over 30 with the right tool for drops or 100 without; hardness -1 never), with the
+     * world's hardness instead of the block's when register_block{ world = } gives one. Vanilla has no other way to
+     * take a hardness per world, so this is its formula with that one input changed. Main thread.
+     */
+    public static float destroyProgress(BlockState state, ServerPlayer player, BlockPos pos) {
+        float[] h = worldHardness.get(player.level().dimension());
+        int id = Block.getId(state);
+        if (h == null || id < 0 || id >= h.length || Float.isNaN(h[id])) return state.getDestroyProgress(player, player.level(), pos);
+        float hardness = h[id];
+        if (hardness == -1.0F) return 0.0F;
+        int modifier = player.hasCorrectToolForDrops(state) ? 30 : 100;
+        return player.getDestroySpeed(state) / hardness / modifier;
     }
 
     // ---- the ledger and registration (plugin load, main thread, before any world) --------------------------------
@@ -386,12 +445,18 @@ public final class CustomBlocks {
         Map<Block, List<Part>> ents = new IdentityHashMap<>();
         Map<Block, Packets.BlockSound> bSounds = new IdentityHashMap<>(), hSounds = new IdentityHashMap<>();
         Set<String> seen = new HashSet<>();
+        Map<ResourceKey<Level>, float[]> wh = new HashMap<>();
         boolean ledgerChanged = false;
         // Groups first, so a more exact declaration wins over them: "*" (every block), then "#tag" (file order),
         // then single blocks. The sort keeps file order inside each kind.
         decls.sort(java.util.Comparator.comparingInt(d -> d.id.equals("*") ? 0 : d.id.startsWith("#") ? 1 : 2));
         for (Decl d : decls) {
             try {
+                if (d.fields instanceof Wire.Table t && new Fields("register_block{}", t).has("world")) {
+                    String worldId = worldDecl(d, customHardness, wh);
+                    if (!seen.add(d.id + " in " + worldId)) throw new IllegalArgumentException(d.id + " in " + worldId + " is declared twice");
+                    continue;
+                }
                 if (d.id.equals("*") || d.id.startsWith("#")) {
                     if (!seen.add(d.id)) throw new IllegalArgumentException(d.id + " is declared twice");
                     group(d, customHardness, slots, problems, parts, newTags, ents, bSounds, hSounds);
@@ -489,6 +554,7 @@ public final class CustomBlocks {
         entities = ents;
         breakSounds = bSounds;
         hitSounds = hSounds;
+        worldHardness = Map.copyOf(wh);
         applyTags();
         buildMaps();
         if (changed) resendChunks();
@@ -508,16 +574,7 @@ public final class CustomBlocks {
         if (!d.carrier.isEmpty() || !d.appearance.isEmpty()) {
             throw new IllegalArgumentException(d.id + " is a group of blocks: it takes no carrier or appearance (give those per block)");
         }
-        List<Block> targets = new ArrayList<>();
-        if (d.id.equals("*")) {
-            for (Block b : BuiltInRegistries.BLOCK) if (!b.defaultBlockState().isAir()) targets.add(b); // air is no block to change
-        } else {
-            Identifier tid = Identifier.tryParse(d.id.substring(1));
-            if (tid == null) throw new IllegalArgumentException(d.id + " is not a block tag id like #minecraft:stairs");
-            TagKey<Block> tag = TagKey.create(Registries.BLOCK, tid);
-            if (BuiltInRegistries.BLOCK.get(tag).isEmpty()) throw new IllegalArgumentException(d.id + " is no block tag (data packs give none by that id)");
-            for (Block b : BuiltInRegistries.BLOCK) if (BlockFields.originalTags(b).contains(tag)) targets.add(b);
-        }
+        List<Block> targets = groupTargets(d.id);
         if (d.fields == null || targets.isEmpty()) return;
         Fields f = new Fields("register_block{}", d.fields);
         Optional<BlockState> part = null;
@@ -561,6 +618,60 @@ public final class CustomBlocks {
         }
     }
 
+
+    /** "*": every block but air; "#tag": every block in that tag as the data packs give it. */
+    private static List<Block> groupTargets(String id) {
+        List<Block> targets = new ArrayList<>();
+        if (id.equals("*")) {
+            for (Block b : BuiltInRegistries.BLOCK) if (!b.defaultBlockState().isAir()) targets.add(b); // air is no block to change
+            return targets;
+        }
+        Identifier tid = Identifier.tryParse(id.substring(1));
+        if (tid == null) throw new IllegalArgumentException(id + " is not a block tag id like #minecraft:stairs");
+        TagKey<Block> tag = TagKey.create(Registries.BLOCK, tid);
+        if (BuiltInRegistries.BLOCK.get(tag).isEmpty()) throw new IllegalArgumentException(id + " is no block tag (data packs give none by that id)");
+        for (Block b : BuiltInRegistries.BLOCK) if (BlockFields.originalTags(b).contains(tag)) targets.add(b);
+        return targets;
+    }
+
+    /**
+     * register_block{ world = , hardness = }: the hardness of a block or group in one world only. Only the server
+     * uses it (its mining, with custom_hardness on: the games are told they can't mine), so no other field can be
+     * per world. Gives back the world's id.
+     */
+    private static String worldDecl(Decl d, boolean customHardness, Map<ResourceKey<Level>, float[]> wh) {
+        Fields f = new Fields("register_block{}", d.fields);
+        Object w = f.raw("world");
+        String worldId = w instanceof String s ? Nms.worldId(s) : null;
+        if (worldId == null) throw f.wrong("world", "a loaded world's name or id, like \"lobby\" or \"minecraft:overworld\"", w);
+        if (!d.carrier.isEmpty() || !d.appearance.isEmpty()) {
+            throw new IllegalArgumentException("register_block{} with world: only hardness can differ per world (no carrier or appearance)");
+        }
+        f.required("hardness", "a number");
+        float hardness = (float) f.number("hardness", 0);
+        // FORMAT: per-world register_block{} with other fields
+        f.only(List.of("world", "hardness"));
+        if (!customHardness) {
+            throw new IllegalArgumentException(d.id + " in " + worldId + ": a hardness per world needs custom_hardness = true in the config"
+                    + " (then the server does all mining, so only the server must know it)");
+        }
+        List<Block> targets;
+        if (d.id.equals("*") || d.id.startsWith("#")) {
+            targets = groupTargets(d.id);
+        } else {
+            Identifier key = Identifier.parse(d.id);
+            Block b = BY_ID.containsKey(key.toString()) ? BY_ID.get(key.toString()).block : BuiltInRegistries.BLOCK.getOptional(key).orElse(null);
+            if (b == null) throw new IllegalArgumentException(d.id + " is no block yet (a new block exists after the next server start)");
+            targets = List.of(b);
+        }
+        float[] h = wh.computeIfAbsent(Nms.worldKey(worldId), k -> {
+            float[] a = new float[Block.BLOCK_STATE_REGISTRY.size()];
+            java.util.Arrays.fill(a, Float.NaN);
+            return a;
+        });
+        for (Block b : targets) for (BlockState s : b.getStateDefinition().getPossibleStates()) h[Block.getId(s)] = hardness;
+        return worldId;
+    }
     /** Lullaby's own register_block{ } fields (not vanilla block fields, see BlockFields). */
     private static final List<String> OWN_FIELDS = List.of("particles", "tags", "entity", "break_sound", "hit_sound");
 
@@ -577,7 +688,8 @@ public final class CustomBlocks {
     }
 
     /**
-     * The entities shown at each block (Lua sends a list of { blueprint = its fields, offset = vec3 or nil }): each
+     * The entities shown at each block (Lua sends a list of { blueprint = its fields, offset = vec3 or nil, name = text
+     * or nil }): each
      * blueprint made once into a vanilla entity to read its data.
      */
     private static List<Part> parts(Fields f, IntFunction<Object> slots) {
@@ -586,6 +698,11 @@ public final class CustomBlocks {
         for (int i = 0; i < list.size(); i++) {
             Fields e = new Fields("register_block{}: entity[" + (i + 1) + "]", list.get(i));
             double[] offset = e.has("offset") ? e.vec3("offset") : new double[3];
+            String name = e.text("name", null);
+            for (Part p : out) {
+                // FORMAT: two parts of one block with the same name
+                if (name != null && name.equals(p.name)) throw new IllegalArgumentException(e.what() + ": the name " + name + " is used twice");
+            }
             Fields b = e.table("blueprint");
             e.done();
             String what = e.what();
@@ -595,7 +712,7 @@ public final class CustomBlocks {
             for (Runnable change : Entities.prepare(b, body, slots, true, true)) change.run();
             b.done();
             List<SynchedEntityData.DataValue<?>> data = body.getEntityData().getNonDefaultValues();
-            out.add(new Part(type, data == null ? List.of() : List.copyOf(data), offset[0], offset[1], offset[2]));
+            out.add(new Part(name, type, data == null ? List.of() : List.copyOf(data), offset[0], offset[1], offset[2]));
         }
         return out;
     }
@@ -714,7 +831,7 @@ public final class CustomBlocks {
             double y = p.y * Math.cos(rp) - p.z * Math.sin(rp), z = p.y * Math.sin(rp) + p.z * Math.cos(rp);
             double x = p.x * Math.cos(ry) - z * Math.sin(ry);
             z = p.x * Math.sin(ry) + z * Math.cos(ry);
-            out[i] = new Placed(p.type, p.data, x, y, z, (float) ((yaw % 360 + 360) % 360), (float) pitch);
+            out[i] = new Placed(p.name, p.type, p.data, x, y, z, (float) ((yaw % 360 + 360) % 360), (float) pitch);
         }
         return out;
     }
@@ -768,6 +885,7 @@ public final class CustomBlocks {
             if (e instanceof PlayerJoinEvent join) hook(((org.bukkit.craftbukkit.entity.CraftPlayer) join.getPlayer()).getHandle());
         }, plugin);
         Bukkit.getPluginManager().registerEvent(ServerResourcesReloadedEvent.class, LISTENER, EventPriority.MONITOR, (l, e) -> applyTags(), plugin);
+        BlockParts.start(plugin); // changed named parts of blocks: read with their chunks
         for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) hook(player);
     }
 
@@ -928,6 +1046,12 @@ public final class CustomBlocks {
                 // that field, or the packet is dropped. break_sound given: its type becomes vanilla's particles-only
                 // break event (2014, the same block state field; vanilla's straw bed breaks this way), and a sound
                 // table goes out after it as vanilla's sound packet at the block.
+                // Vanilla's crack stage of another player's mining comes from the block's own hardness; a block with a
+                // world's own hardness gets the server's stage in that field (BreakSpeed works it out).
+                case ClientboundBlockDestructionPacket d when d.getProgress() >= 0 && BreakSpeed.stage(d.getId()) != null
+                        && BreakSpeed.stage(d.getId()) != d.getProgress() -> {
+                    return new ClientboundBlockDestructionPacket(d.getId(), d.getPos(), BreakSpeed.stage(d.getId()));
+                }
                 case ClientboundLevelEventPacket e when e.getType() == 2001 -> {
                     int fx = m.effect(e.getData());
                     if (fx == -1) return null;
@@ -1030,9 +1154,23 @@ public final class CustomBlocks {
                 int id = ids[i] = IDS.getAndDecrement();
                 after.add(new ClientboundAddEntityPacket(id, UUID.randomUUID(), pos.getX() + 0.5 + p.x, pos.getY() + 0.5 + p.y,
                         pos.getZ() + 0.5 + p.z, p.pitch, p.yaw, p.type, 0, Vec3.ZERO, p.yaw));
-                if (!p.data.isEmpty()) after.add(new ClientboundSetEntityDataPacket(id, p.data));
+                List<SynchedEntityData.DataValue<?>> changed = BlockParts.changed(player.level().dimension(), pos, state.getBlock(), p.name);
+                List<SynchedEntityData.DataValue<?>> data = changed != null ? changed : p.data;
+                if (!data.isEmpty()) after.add(new ClientboundSetEntityDataPacket(id, data));
             }
             shown.computeIfAbsent(chunk, k -> new Long2ObjectOpenHashMap<>()).put(pos.asLong(), ids);
+        }
+
+        /** A named part at pos changed (modify_block_part{ }): its entity here gets every value (Netty's thread). */
+        void partChanged(ChannelHandlerContext ctx, BlockPos pos, String name, List<SynchedEntityData.DataValue<?>> all) {
+            Long2ObjectOpenHashMap<int[]> at = shown.get(ChunkKey(pos.getX() >> 4, pos.getZ() >> 4));
+            int[] ids = at == null ? null : at.get(pos.asLong());
+            BlockState real = stateAt(pos);
+            Placed[] parts = real == null || maps == null ? null : maps.attach(Block.getId(real));
+            if (ids == null || parts == null || parts.length != ids.length) return;
+            for (int i = 0; i < parts.length; i++) {
+                if (name.equals(parts[i].name)) ctx.writeAndFlush(new ClientboundSetEntityDataPacket(ids[i], all));
+            }
         }
     }
 

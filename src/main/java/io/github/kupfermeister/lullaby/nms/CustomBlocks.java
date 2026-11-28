@@ -122,17 +122,16 @@ import org.bukkit.plugin.Plugin;
  * before the world loads a chunk) and Paper's anti-xray off.</li>
  * <li><b>The players' games.</b> They only know vanilla's blocks. A hook in each player's pipeline ({@link
  * ClientHook}) puts the appearance into every packet that shows a block (chunks, block updates, block displays,
- * endermen's block) and spawns and removes the block entities' displays with the chunks. Break effects (level event
- * 2001) and the hit effects vanilla's server sends while someone mines (2019: particles, 2020: particles and hit
- * sound; 26.x sends these to everyone, the miner too) are rebuilt from the real block whenever its sounds or
- * particles differ from what the game would take from the appearance: the same sound, volume and pitch vanilla's
- * game plays, and the break particles at vanilla's positions and speeds (hit particles are a little bigger than
- * vanilla's: a particle packet can't set their size).</li>
- * <li><b>Mining.</b> The game works out mining speed and makes its own break effects from the block it is shown.
- * Where that differs from the real block (hardness, tool, sounds, particles) the game would be wrong, so with {@code
- * custom_hardness} on these blocks are mined by the server ({@link BreakSpeed}: the game's break speed is 0 while the
- * player looks at one, the server works out vanilla's progress and breaks it). With it off, a block whose
- * appearance mines differently is refused (red error) and shown as itself.</li>
+ * endermen's block) and spawns and removes the entities shown at blocks with the chunks. No effect is ever made up:
+ * only vanilla's own packets go out, with a field changed or not at all. The break event (level event 2001) and
+ * block particle packets carry a block state: the effect state (particles field; a new block's carrier) goes in
+ * there, so the game plays that state's particles and break sound; particles = false drops them. The hit events
+ * vanilla's server sends while someone mines (2019: particles, 2020: particles and hit sound; 26.x sends them to
+ * everyone, the miner too) carry only a position and face: the game takes the particles and sound from the block it
+ * shows there, so they can't be changed; particles = false drops them.</li>
+ * <li><b>Mining.</b> The game works out mining speed from the block it is shown. With {@code custom_hardness} on,
+ * the server does all mining ({@link BreakSpeed}). With it off, a block whose appearance mines differently is
+ * refused (red error) and shown as itself.</li>
  * <li><b>Bukkit.</b> Its Material list is fixed (a Java enum): {@code getType()} gives the carrier's. Paper's block
  * registry (BlockType) does have the new block.</li>
  * </ul>
@@ -147,22 +146,27 @@ public final class CustomBlocks {
     public record Custom(String id, Block block, BlockState carrier) {
     }
 
-    /** How a state's break and hit effects are rebuilt: particles of this state (null: none), this sound. */
-    record Fx(BlockState particles, SoundType sound) {
-    }
-
     /** An entity shown at each block of a state: its type and entity data (from a blueprint). */
     record Attach(EntityType<?> type, List<SynchedEntityData.DataValue<?>> data) {
     }
 
-    /** What the hooks need, swapped whole. Arrays by vanilla's state number. */
-    record Maps(int[] look, Fx[] fx, boolean[] serverMined, Attach[] attach) {
+    /**
+     * What the hooks need, swapped whole. Arrays by vanilla's state number. look: the state the game is shown.
+     * effect: the state put into vanilla's break event (2001) and block particle packets instead (its particles and
+     * sound), or -1: those packets aren't sent (particles = false). noHit: vanilla's hit events (2019, 2020) for
+     * this block aren't sent (they carry only a position and face, so they can't be changed, only dropped).
+     */
+    record Maps(int[] look, int[] effect, boolean[] noHit, boolean[] serverMined, Attach[] attach) {
         boolean changes(int id) {
             return id >= 0 && id < look.length && look[id] != id;
         }
 
-        Fx fx(int id) {
-            return id >= 0 && id < fx.length ? fx[id] : null;
+        int effect(int id) {
+            return id >= 0 && id < effect.length ? effect[id] : id;
+        }
+
+        boolean noHit(int id) {
+            return id >= 0 && id < noHit.length && noHit[id];
         }
 
         Attach attach(int id) {
@@ -516,23 +520,19 @@ public final class CustomBlocks {
         return tag.isPresent() ? tagsOfB.contains(tag.get()) : set.contains(b.builtInRegistryHolder());
     }
 
-    private static String soundKey(SoundType s) {
-        return s.getBreakSound().location() + " " + s.getHitSound().location() + " " + s.getStepSound().location() + " "
-                + s.getPlaceSound().location() + " " + s.getFallSound().location() + " " + s.getVolume() + " " + s.getPitch();
-    }
-
     /**
-     * Rebuilds what the hooks read. For each state: the appearance number; Fx when its effects must be rebuilt (its
-     * particles or sound differ from what the game takes from the appearance); whether the server mines it (with
-     * custom_hardness on: the game would mine, sound or show it differently while mining); its entity.
+     * Rebuilds what the hooks read. For each state: the appearance number; the effect state (the particles field, a
+     * new block's carrier, a vanilla block itself; -1: none); whether hit events are dropped; whether the server
+     * mines it in on_start mode (the game would mine it at another speed, or break it with other particles than the
+     * effect state's); its entity.
      */
     private static void buildMaps(boolean customHardness) {
         int size = Block.BLOCK_STATE_REGISTRY.size();
-        int[] look = new int[size];
-        Fx[] fx = new Fx[size];
+        int[] look = new int[size], effect = new int[size];
+        boolean[] noHit = new boolean[size];
         boolean[] mined = new boolean[size];
         Attach[] attach = new Attach[size];
-        for (int i = 0; i < size; i++) look[i] = i;
+        for (int i = 0; i < size; i++) look[i] = effect[i] = i;
         Set<Block> blocks = new HashSet<>(appearance.keySet());
         blocks.addAll(particles.keySet());
         blocks.addAll(entities.keySet());
@@ -548,14 +548,13 @@ public final class CustomBlocks {
                 BlockState shown = shownAs != null ? shownAs : s;
                 look[id] = Block.getId(shown);
                 BlockState p = part != null ? part.orElse(null) : (c != null ? c.carrier : s);
-                SoundType real = s.getSoundType(), client = (SoundType) BlockFields.original(shown, "sound");
-                boolean effectsDiffer = p != shown || !soundKey(real).equals(soundKey(client));
-                if (effectsDiffer) fx[id] = new Fx(p, real);
-                mined[id] = customHardness && (effectsDiffer || mining(s, shown, null) != null);
+                effect[id] = p == null ? -1 : Block.getId(p);
+                noHit[id] = p == null;
+                mined[id] = customHardness && (p != shown || mining(s, shown, null) != null);
                 attach[id] = at;
             }
         }
-        maps = new Maps(look, fx, mined, attach);
+        maps = new Maps(look, effect, noHit, mined, attach);
     }
 
     private static void writeLedger(List<String> problems) {
@@ -722,8 +721,9 @@ public final class CustomBlocks {
                 return;
             }
             List<Packet<?>> after = new ArrayList<>(0);
-            msg = rewrite(p, m, after);
-            super.write(ctx, msg, promise);
+            Packet<?> out = rewrite(p, m, after);
+            if (out != null) super.write(ctx, out, promise);
+            else promise.setSuccess(); // dropped (particles = false): nothing goes out
             for (Packet<?> a : after) ctx.write(a);
         }
 
@@ -761,21 +761,26 @@ public final class CustomBlocks {
                     });
                     if (changed[0]) return new ClientboundSectionBlocksUpdatePacket(section[0], out);
                 }
+                // Vanilla's break event (particles and sound of the state in its data): the effect state goes into
+                // that field, or the packet is dropped.
                 case ClientboundLevelEventPacket e when e.getType() == 2001 -> {
-                    Fx fx = m.fx(e.getData());
-                    if (fx != null) return bundle(breakEffects(e.getPos(), fx));
-                    if (m.changes(e.getData())) return new ClientboundLevelEventPacket(2001, e.getPos(), look[e.getData()], e.isGlobalEvent());
+                    int fx = m.effect(e.getData());
+                    if (fx == -1) return null;
+                    if (fx != e.getData()) return new ClientboundLevelEventPacket(2001, e.getPos(), fx, e.isGlobalEvent());
                 }
+                // Vanilla's hit events carry only a position and face: the game takes the particles and sound from the
+                // block it shows there. They can't be changed, only dropped.
                 case ClientboundLevelEventPacket e when e.getType() == 2019 || e.getType() == 2020 -> {
                     BlockState real = stateAt(e.getPos());
-                    Fx fx = real == null ? null : m.fx(Block.getId(real));
-                    if (fx != null) return bundle(hitEffects(e.getPos(), real, Direction.from3DDataValue(e.getData()), fx, e.getType() == 2020));
+                    if (real != null && m.noHit(Block.getId(real))) return null;
                 }
-                case ClientboundLevelParticlesPacket p when p.particle() instanceof BlockParticleOption b && m.changes(Block.getId(b.getState())) -> {
-                    Fx fx = m.fx(Block.getId(b.getState()));
-                    BlockState shownAs = fx != null ? fx.particles : Block.stateById(look[Block.getId(b.getState())]);
-                    if (shownAs == null) return bundle(List.of());
-                    return new ClientboundLevelParticlesPacket(new BlockParticleOption(b.getType(), shownAs), p.overrideLimiter(), p.alwaysShow(),
+                // Vanilla's block particle packets (landing dust, falling dust, ...): the effect state goes into their
+                // state field, or the packet is dropped.
+                case ClientboundLevelParticlesPacket p when p.particle() instanceof BlockParticleOption b
+                        && m.effect(Block.getId(b.getState())) != Block.getId(b.getState()) -> {
+                    int fx = m.effect(Block.getId(b.getState()));
+                    if (fx == -1) return null;
+                    return new ClientboundLevelParticlesPacket(new BlockParticleOption(b.getType(), Block.stateById(fx)), p.overrideLimiter(), p.alwaysShow(),
                             p.x(), p.y(), p.z(), p.xDist(), p.yDist(), p.zDist(), p.xMaxSpeed(), p.yMaxSpeed(), p.zMaxSpeed(), p.count(), p.randomizationType());
                 }
                 case ClientboundSetEntityDataPacket d -> {
@@ -801,7 +806,7 @@ public final class CustomBlocks {
                     for (Packet<? super ClientGamePacketListener> sub : bundle.subPackets()) {
                         Packet<? super ClientGamePacketListener> r = (Packet<? super ClientGamePacketListener>) rewrite(sub, m, after);
                         changed |= r != sub;
-                        out.add(r);
+                        if (r != null) out.add(r);
                     }
                     if (changed) return new ClientboundBundlePacket(out);
                 }
@@ -850,64 +855,6 @@ public final class CustomBlocks {
 
     private static long ChunkKey(int x, int z) {
         return ((long) x << 32) | (z & 0xFFFFFFFFL);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Packet<?> bundle(List<Packet<?>> packets) {
-        List<Packet<? super ClientGamePacketListener>> list = new ArrayList<>();
-        for (Packet<?> p : packets) list.add((Packet<? super ClientGamePacketListener>) p);
-        return new ClientboundBundlePacket(list);
-    }
-
-    // ---- effects, as vanilla's game makes them (its LevelEventHandler and ParticleEngine) ------------------------
-
-    private static void sound(List<Packet<?>> out, SoundEvent e, BlockPos pos, float volume, float pitch) {
-        if (e == SoundEvents.EMPTY) return;
-        out.add(new ClientboundSoundPacket(BuiltInRegistries.SOUND_EVENT.wrapAsHolder(e), SoundSource.BLOCKS, pos.getX() + 0.5,
-                pos.getY() + 0.5, pos.getZ() + 0.5, volume, pitch, ThreadLocalRandom.current().nextLong()));
-    }
-
-    /** Event 2001: the break sound ((volume + 1) / 2, pitch × 0.8) and the break particles of each box of the shape. */
-    private static List<Packet<?>> breakEffects(BlockPos pos, Fx fx) {
-        List<Packet<?>> out = new ArrayList<>();
-        sound(out, fx.sound.getBreakSound(), pos, (fx.sound.getVolume() + 1f) / 2f, fx.sound.getPitch() * 0.8f);
-        BlockState p = fx.particles;
-        if (p == null || p.isAir()) return out;
-        BlockParticleOption option = new BlockParticleOption(ParticleTypes.BLOCK, p);
-        for (AABB box : p.getShape(EmptyBlockGetter.INSTANCE, pos).toAabbs()) {
-            double dx = Math.min(1.0, box.maxX - box.minX), dy = Math.min(1.0, box.maxY - box.minY), dz = Math.min(1.0, box.maxZ - box.minZ);
-            int nx = Math.max(2, (int) Math.ceil(dx / 0.25)), ny = Math.max(2, (int) Math.ceil(dy / 0.25)), nz = Math.max(2, (int) Math.ceil(dz / 0.25));
-            for (int i = 0; i < nx; i++) for (int j = 0; j < ny; j++) for (int k = 0; k < nz; k++) {
-                double fx0 = (i + 0.5) / nx, fy0 = (j + 0.5) / ny, fz0 = (k + 0.5) / nz;
-                // count 0: the game uses the three distances as the particle's own speed
-                out.add(new ClientboundLevelParticlesPacket(option, false, false, pos.getX() + fx0 * dx + box.minX, pos.getY() + fy0 * dy + box.minY,
-                        pos.getZ() + fz0 * dz + box.minZ, (float) (fx0 - 0.5), (float) (fy0 - 0.5), (float) (fz0 - 0.5), 1f, 0));
-            }
-        }
-        return out;
-    }
-
-    /** Events 2019/2020: one hit particle on the hit face, and for 2020 the hit sound ((volume + 1) / 8, pitch × 0.5). */
-    private static List<Packet<?>> hitEffects(BlockPos pos, BlockState real, Direction face, Fx fx, boolean withSound) {
-        List<Packet<?>> out = new ArrayList<>();
-        if (withSound) sound(out, fx.sound.getHitSound(), pos, (fx.sound.getVolume() + 1f) / 8f, fx.sound.getPitch() * 0.5f);
-        BlockState p = fx.particles;
-        if (p == null || p.isAir()) return out;
-        AABB b = real.getShape(EmptyBlockGetter.INSTANCE, pos).isEmpty() ? new AABB(0, 0, 0, 1, 1, 1) : real.getShape(EmptyBlockGetter.INSTANCE, pos).bounds();
-        ThreadLocalRandom r = ThreadLocalRandom.current();
-        double x = pos.getX() + r.nextDouble() * (b.maxX - b.minX - 0.2) + 0.1 + b.minX;
-        double y = pos.getY() + r.nextDouble() * (b.maxY - b.minY - 0.2) + 0.1 + b.minY;
-        double z = pos.getZ() + r.nextDouble() * (b.maxZ - b.minZ - 0.2) + 0.1 + b.minZ;
-        switch (face) {
-            case DOWN -> y = pos.getY() + b.minY - 0.1;
-            case UP -> y = pos.getY() + b.maxY + 0.1;
-            case NORTH -> z = pos.getZ() + b.minZ - 0.1;
-            case SOUTH -> z = pos.getZ() + b.maxZ + 0.1;
-            case WEST -> x = pos.getX() + b.minX - 0.1;
-            case EAST -> x = pos.getX() + b.maxX + 0.1;
-        }
-        out.add(new ClientboundLevelParticlesPacket(new BlockParticleOption(ParticleTypes.BLOCK, p), false, false, x, y, z, 0f, 0f, 0f, 0f, 0));
-        return out;
     }
 
     // ---- chunk packets ------------------------------------------------------------------------------------------

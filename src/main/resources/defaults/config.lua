@@ -51,11 +51,12 @@ return {
   lullablend_port = false,
   lullablend_bind = "0.0.0.0",
 
-  -- Groundwork for custom block hardness: every player's game is told it can't mine anything (its break speed
-  -- attribute is 0) until the player starts hitting a block; then it gets the real value back, and 0 again when they
-  -- stop. Blocks the server breaks at once stay at 0 (the server breaks them alone and sends the break effects).
-  -- The server's own value never changes and the server still checks every break. false: off; then register_block{ }
-  -- refuses an appearance that would mine at another speed than the block itself (red error).
+  -- Server-side mining (for blocks register_block{ } changes, so no game mines them wrongly). true: every player's
+  -- game is told it can't mine anything (its break speed attribute is always 0) and the server mines every block the
+  -- vanilla way, so a lagging player breaks late, never wrongly. "on_start": the game keeps its real value and gets 0
+  -- only when the player starts hitting a block the server must mine (worse: a block that breaks at once looks broken
+  -- for a moment before the server puts it back). The server's own value never changes. false: off; then
+  -- register_block{ } refuses an appearance that would mine at another speed than the block itself (red error).
   custom_hardness = true,
 
   -- Sound mosaicing: /lullaby mosaic play <file> [filters] [-overwrite] rebuilds an audio file (.wav, .mp3, .ogg) in

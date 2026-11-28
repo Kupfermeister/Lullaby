@@ -498,13 +498,13 @@ function I.setup()
 	I.blocks_setup(I.config)
 	local hardness = I.config.custom_hardness
 	if hardness == nil then hardness = DEFAULTS.custom_hardness end
-	if type(hardness) ~= "boolean" then
+	if hardness ~= true and hardness ~= false and hardness ~= "on_start" then
 		-- FORMAT: bad custom_hardness in the config
 		J.report("warning", "plugins/lullaby/config.lua", -1, "loading the config",
-			"custom_hardness must be true or false (using " .. tostring(DEFAULTS.custom_hardness) .. ")")
+			"custom_hardness must be true, \"on_start\" or false (using " .. tostring(DEFAULTS.custom_hardness) .. ")")
 		hardness = DEFAULTS.custom_hardness
 	end
-	J.break_speed_config(hardness)
+	J.break_speed_config(hardness == true and 1 or hardness == "on_start" and 2 or 0)
 	-- Sound mosaicing (mosaic/Mosaic.java): Java checks the whole section. Remove these lines to remove the feature.
 	local mosaic = I.config.sound_mosaicing
 	local problem = J.mosaic_config(I.wire(type(mosaic) == "table" and mosaic or {}))

@@ -62,6 +62,7 @@ import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
+import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.syncher.EntityDataSerializers;
@@ -91,6 +92,7 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.entity.PositionMoveRotation;
 import org.bukkit.Bukkit;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -987,8 +989,12 @@ public final class CustomBlocks {
      */
     private static final class ClientHook extends ChannelDuplexHandler {
         private final ServerPlayer player;
-        /** Chunk → block position → the ids of the entities shown there. */
-        private final Long2ObjectOpenHashMap<Long2ObjectOpenHashMap<int[]>> shown = new Long2ObjectOpenHashMap<>();
+        /** Chunk → block position → the entities shown there. */
+        private final Long2ObjectOpenHashMap<Long2ObjectOpenHashMap<Shown>> shown = new Long2ObjectOpenHashMap<>();
+
+        /** The entities shown at one block: their ids, how they are placed, and the block they belong to. */
+        private record Shown(int[] ids, Placed[] parts, Block block) {
+        }
 
         ClientHook(ServerPlayer player) {
             this.player = player;
@@ -1130,19 +1136,49 @@ public final class CustomBlocks {
         }
 
         private void removeChunk(long chunk, List<Packet<?>> after) {
-            Long2ObjectOpenHashMap<int[]> ids = shown.remove(chunk);
+            Long2ObjectOpenHashMap<Shown> ids = shown.remove(chunk);
             if (ids == null || ids.isEmpty()) return;
             it.unimi.dsi.fastutil.ints.IntArrayList all = new it.unimi.dsi.fastutil.ints.IntArrayList();
-            for (int[] at : ids.values()) all.addElements(all.size(), at);
+            for (Shown at : ids.values()) all.addElements(all.size(), at.ids);
             after.add(new ClientboundRemoveEntitiesPacket(all.toIntArray()));
         }
 
+        /**
+         * A block update at pos. Vanilla also sends one when nothing changed there (a block placed against it, a
+         * click the server undoes) or only a property changed (debug stick, a door opening). The same block with the
+         * same entities keeps them: an entity whose offset or turn differs in the new state is moved there with
+         * vanilla's teleport packet, the others get nothing. Only another block (broken, replaced) removes them.
+         */
         private void blockChanged(BlockPos pos, BlockState state, Maps m, List<Packet<?>> after) {
             long chunk = ChunkKey(pos.getX() >> 4, pos.getZ() >> 4);
-            Long2ObjectOpenHashMap<int[]> ids = shown.get(chunk);
-            int[] old = ids == null ? null : ids.remove(pos.asLong());
-            if (old != null) after.add(new ClientboundRemoveEntitiesPacket(old));
-            if (m.attach(Block.getId(state)) != null) spawnAs(chunk, pos, state, m, after);
+            Long2ObjectOpenHashMap<Shown> ids = shown.get(chunk);
+            Shown old = ids == null ? null : ids.get(pos.asLong());
+            Placed[] now = m.attach(Block.getId(state));
+            if (old != null && now != null && old.block == state.getBlock() && sameEntities(old.parts, now)) {
+                for (int i = 0; i < now.length; i++) {
+                    Placed p = now[i];
+                    if (p.x == old.parts[i].x && p.y == old.parts[i].y && p.z == old.parts[i].z && p.yaw == old.parts[i].yaw
+                            && p.pitch == old.parts[i].pitch) continue;
+                    after.add(ClientboundTeleportEntityPacket.teleport(old.ids[i], new PositionMoveRotation(new Vec3(pos.getX() + 0.5 + p.x,
+                            pos.getY() + 0.5 + p.y, pos.getZ() + 0.5 + p.z), Vec3.ZERO, p.yaw, p.pitch), Set.of(), false));
+                }
+                ids.put(pos.asLong(), new Shown(old.ids, now, old.block));
+                return;
+            }
+            if (old != null) {
+                ids.remove(pos.asLong());
+                after.add(new ClientboundRemoveEntitiesPacket(old.ids));
+            }
+            if (now != null) spawnAs(chunk, pos, state, m, after);
+        }
+
+        /** The same entities (count, type, name, data), wherever they are placed. */
+        private static boolean sameEntities(Placed[] a, Placed[] b) {
+            if (a.length != b.length) return false;
+            for (int i = 0; i < a.length; i++) {
+                if (a[i].type != b[i].type || !java.util.Objects.equals(a[i].name, b[i].name) || !a[i].data.equals(b[i].data)) return false;
+            }
+            return true;
         }
 
         /** Spawns the state's entities at the block: each at its offset from the center, turned with the block. */
@@ -1158,13 +1194,13 @@ public final class CustomBlocks {
                 List<SynchedEntityData.DataValue<?>> data = changed != null ? changed : p.data;
                 if (!data.isEmpty()) after.add(new ClientboundSetEntityDataPacket(id, data));
             }
-            shown.computeIfAbsent(chunk, k -> new Long2ObjectOpenHashMap<>()).put(pos.asLong(), ids);
+            shown.computeIfAbsent(chunk, k -> new Long2ObjectOpenHashMap<>()).put(pos.asLong(), new Shown(ids, parts, state.getBlock()));
         }
 
         /** A named part at pos changed (modify_entity{ } on a block_part): its entity here gets every value (Netty's thread). */
         void partChanged(ChannelHandlerContext ctx, BlockPos pos, String name, List<SynchedEntityData.DataValue<?>> all) {
-            Long2ObjectOpenHashMap<int[]> at = shown.get(ChunkKey(pos.getX() >> 4, pos.getZ() >> 4));
-            int[] ids = at == null ? null : at.get(pos.asLong());
+            Long2ObjectOpenHashMap<Shown> at = shown.get(ChunkKey(pos.getX() >> 4, pos.getZ() >> 4));
+            int[] ids = at == null || at.get(pos.asLong()) == null ? null : at.get(pos.asLong()).ids;
             BlockState real = stateAt(pos);
             Placed[] parts = real == null || maps == null ? null : maps.attach(Block.getId(real));
             if (ids == null || parts == null || parts.length != ids.length) return;

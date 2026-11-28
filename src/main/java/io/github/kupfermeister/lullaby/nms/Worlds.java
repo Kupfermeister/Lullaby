@@ -1,5 +1,7 @@
 package io.github.kupfermeister.lullaby.nms;
 
+import io.github.kupfermeister.lullaby.debug.Profiler;
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import io.github.kupfermeister.lullaby.lua.Wire;
@@ -98,6 +100,16 @@ public final class Worlds {
 
     private final Path temp;
     private WorldRules rules; // set once by Engine: templates of copies
+    // every job of the worker, timed for the profile report (debug/Profiler.java)
+    private static final Profiler.Entry PROFILE_JOBS = Profiler.entry("world files: copying and deleting worlds", Profiler.Where.WORKER);
+    private final java.util.concurrent.Executor timed = job -> this.worker.execute(() -> {
+        long t = Profiler.start();
+        try {
+            job.run();
+        } finally {
+            Profiler.stop(PROFILE_JOBS, t);
+        }
+    });
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "Lullaby world files");
         thread.setDaemon(true); // a stop mid-copy leaves only a temp folder, deleted at the next start
@@ -120,14 +132,16 @@ public final class Worlds {
             try (DirectoryStream<Path> stream = Files.newDirectoryStream(temp)) {
                 for (Path p : stream) left.add(p);
             } catch (IOException e) {
+                SilentErrors.drop(e);
                 // tried again at the next start
             }
         }
-        worker.execute(() -> {
+        timed.execute(() -> {
             for (Path p : left) {
                 try {
                     deleteTree(p);
                 } catch (IOException e) {
+                    SilentErrors.drop(e);
                     // a leftover that can't be deleted now is tried again at the next start
                 }
             }
@@ -343,7 +357,7 @@ public final class Worlds {
         busy.addAll(job.ids);
         int number = nextJob++;
         jobs.put(number, job);
-        worker.execute(() -> {
+        timed.execute(() -> {
             Path copy = temp.resolve(UUID.randomUUID() + "-copy");
             try {
                 Files.createDirectories(temp);
@@ -358,6 +372,7 @@ public final class Worlds {
                 try {
                     deleteTree(copy);
                 } catch (IOException ignored) {
+                    SilentErrors.drop(ignored);
                     // deleted at the next start
                 }
             } finally {
@@ -535,6 +550,7 @@ public final class Worlds {
         try {
             Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException e) {
+            SilentErrors.drop(e);
             Files.move(from, to);
         }
     }

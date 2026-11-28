@@ -1,5 +1,7 @@
 package io.github.kupfermeister.lullaby;
 
+import io.github.kupfermeister.lullaby.debug.Profiler;
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent;
 import io.github.kupfermeister.lullaby.error.ErrorReporter;
 import io.github.kupfermeister.lullaby.event.EventBridge;
@@ -121,6 +123,7 @@ public final class Engine {
             try {
                 Bukkit.getScheduler().runTask(plugin, task);
             } catch (IllegalPluginAccessException e) {
+                SilentErrors.drop(e);
                 task.run(); // the plugin is turning off: nothing else runs on the main thread any more
             }
         };
@@ -485,6 +488,7 @@ public final class Engine {
             listenForCommandPlayers(); // before the scripts, so it runs before their own lowest-stage join handlers
             listenForPlayerJoins(); // the same
             runtime = new LuaRuntime(this);
+            if (Profiler.running()) runtime.profileStart(); // a reload in the middle of a profile: it goes on
             runtime.loadData(data); // server.data is there before the first script line runs
             scripts = runtime.loadAll();
         } catch (IOException | RuntimeException e) {
@@ -599,6 +603,13 @@ public final class Engine {
             for (ServerLevel level : MinecraftServer.getServer().getAllLevels()) {
                 saveWorld(level.dimension(), true, true, reloading);
             }
+            if (Profiler.running()) {
+                try {
+                    Profiler.addLua(runtime.profileRows()); // the rows so far, before this Lua state is thrown away
+                } catch (RuntimeException e) {
+                    internalError("keeping the profile", e);
+                }
+            }
             runtime.close();
             runtime = null;
         }
@@ -622,17 +633,67 @@ public final class Engine {
         }
     }
 
+    private static final Profiler.Entry TICK_WORLDS = Profiler.entry("tick: world file jobs coming back", Profiler.Where.MAIN);
+    private static final Profiler.Entry TICK_CLIENT = Profiler.entry("tick: clientside entity lifetimes", Profiler.Where.MAIN);
+    private static final Profiler.Entry TICK_ERRORS = Profiler.entry("tick: error summaries", Profiler.Where.MAIN);
+
     void tick() {
-        worlds.tick(); // before the scripts, so a task waiting for a copy wakes in the tick it finished
-        ClientEntities.tick(); // lifetimes that ended
+        Profiler.tick();
+        long t = Profiler.startMain();
+        try {
+            worlds.tick(); // before the scripts, so a task waiting for a copy wakes in the tick it finished
+        } finally {
+            Profiler.stopMain(TICK_WORLDS, t);
+        }
+        t = Profiler.startMain();
+        try {
+            ClientEntities.tick(); // lifetimes that ended
+        } finally {
+            Profiler.stopMain(TICK_CLIENT, t);
+        }
         if (runtime != null) {
             try {
-                runtime.tick();
+                runtime.tick(); // timed in LuaRuntime (row "the waiting tasks (a tick)")
             } catch (RuntimeException e) {
                 internalError("a tick", e);
             }
         }
-        errors.tick();
+        t = Profiler.startMain();
+        try {
+            errors.tick();
+            SilentErrors.tick();
+        } finally {
+            Profiler.stopMain(TICK_ERRORS, t);
+        }
+    }
+
+    /**
+     * /lullaby profile start: false if one runs already. seconds > 0: it stops by itself then and {@code done} gets
+     * the report.
+     */
+    public boolean profileStart(double seconds, java.util.function.Consumer<Profiler.Report> done) {
+        if (!Profiler.begin(seconds, () -> done.accept(profileStop()))) return false;
+        if (runtime != null) {
+            try {
+                runtime.profileStart();
+            } catch (RuntimeException e) {
+                internalError("starting the profile", e);
+            }
+        }
+        return true;
+    }
+
+    /** /lullaby profile stop: the report (written to plugins/lullaby/profiles), or null if no profile ran. */
+    public Profiler.Report profileStop() {
+        if (!Profiler.running()) return null;
+        if (runtime != null) {
+            try {
+                Profiler.addLua(runtime.profileRows());
+            } catch (RuntimeException e) {
+                internalError("ending the profile", e);
+            }
+        }
+        return Profiler.end(plugin.getDataPath().resolve("profiles"));
     }
 
     /** One event for one registered listener (its number from {@link EventBridge#listen}). */

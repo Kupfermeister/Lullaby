@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby.mosaic;
 
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import com.mojang.brigadier.Command;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
@@ -147,6 +148,7 @@ public final class Mosaic {
             return s.filter(Files::isRegularFile).map(p -> p.getFileName().toString())
                     .filter(n -> AudioFiles.INPUT_TYPES.contains(AudioFiles.type(Path.of(n)))).sorted().toList();
         } catch (IOException e) {
+            SilentErrors.drop(e);
             return List.of();
         }
     }

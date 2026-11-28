@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby;
 
+import io.github.kupfermeister.lullaby.debug.Profiler;
 import io.github.kupfermeister.lullaby.lullablend.LullaBlend;
 import io.github.kupfermeister.lullaby.nms.BlockEngine;
 import io.github.kupfermeister.lullaby.nms.Nms;
@@ -22,6 +23,11 @@ public final class Lullaby extends JavaPlugin {
     private static volatile boolean blocksOn; // the block engine and LullaBlend run (false after the plugin stops)
 
     private Engine engine;
+
+    // the per-tick job's parts in the profile report (debug/Profiler.java)
+    private static final Profiler.Entry TICK_LULLABLEND = Profiler.entry("tick: LullaBlend", Profiler.Where.MAIN);
+    private static final Profiler.Entry TICK_BLOCKS = Profiler.entry("tick: block engine (writing, fake blocks)", Profiler.Where.MAIN);
+    private static final Profiler.Entry TICK_MINING = Profiler.entry("tick: server-side mining", Profiler.Where.MAIN);
 
     Engine engine() {
         return engine;
@@ -114,9 +120,24 @@ public final class Lullaby extends JavaPlugin {
             tickRegistered = true;
             Nms.addTickable(() -> {
                 if (blocksOn) {
-                    LullaBlend.tick();
-                    BlockEngine.tick();
-                    io.github.kupfermeister.lullaby.nms.BreakSpeed.tick();
+                    long t = Profiler.startMain();
+                    try {
+                        LullaBlend.tick();
+                    } finally {
+                        Profiler.stopMain(TICK_LULLABLEND, t);
+                    }
+                    t = Profiler.startMain();
+                    try {
+                        BlockEngine.tick();
+                    } finally {
+                        Profiler.stopMain(TICK_BLOCKS, t);
+                    }
+                    t = Profiler.startMain();
+                    try {
+                        io.github.kupfermeister.lullaby.nms.BreakSpeed.tick();
+                    } finally {
+                        Profiler.stopMain(TICK_MINING, t);
+                    }
                 }
                 Engine target = tickTarget;
                 if (target != null) target.tick();

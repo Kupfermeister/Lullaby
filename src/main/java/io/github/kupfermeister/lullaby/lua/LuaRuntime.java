@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby.lua;
 
+import io.github.kupfermeister.lullaby.debug.Profiler;
 import io.github.kupfermeister.lullaby.Engine;
 import io.github.kupfermeister.lullaby.event.EventBridge;
 import io.github.kupfermeister.lullaby.nms.Input;
@@ -27,7 +28,7 @@ import party.iroiro.luajava.luajit.LuaJit;
  */
 public final class LuaRuntime {
 
-    private static final String[] LIBRARY = {"core", "values", "tasks", "events", "entities", "blocks", "effects", "lazy",
+    private static final String[] LIBRARY = {"core", "profile", "values", "tasks", "events", "entities", "blocks", "effects", "lazy",
             "commands", "data", "worlds", "inventories", "loader", "java"};
 
     private final Lua lua;
@@ -119,7 +120,7 @@ public final class LuaRuntime {
         try {
             pushInternal("world_data_save");
             LuaText.push(lua, world);
-            enterLua("saving " + file.name(), 1, 2);
+            enterLua("saving " + file.name(), "saving w.data", 1, 2);
             if (lua.isNil(-2)) return;
             Object tree = Wire.read(lua.toBuffer(-2));
             file.saveProblems(LuaText.string(lua, -1));
@@ -138,7 +139,7 @@ public final class LuaRuntime {
             LuaText.push(lua, world.identifier().toString());
             lua.push(x);
             lua.push(z);
-            enterLua("saving " + ChunkData.name(world, x, z), 3, 2);
+            enterLua("saving " + ChunkData.name(world, x, z), "saving c.data (a chunk unloads)", 3, 2);
             chunks.unloaded(world, x, z, container, Wire.read(lua.toBuffer(-2)), slots::get, LuaText.string(lua, -1));
         } finally {
             lua.setTop(top);
@@ -183,7 +184,7 @@ public final class LuaRuntime {
             pushInternal("entity_data_tree");
             LuaText.push(lua, uuid.toString());
             LuaText.push(lua, name);
-            enterLua("saving " + name, 2, 2);
+            enterLua("saving " + name, "saving entity.data", 2, 2);
             if (lua.isNil(-2)) return;
             boolean there = entities.write(uuid, Wire.read(lua.toBuffer(-2)), slots::get, LuaText.string(lua, -1));
             lua.setTop(top);
@@ -201,7 +202,7 @@ public final class LuaRuntime {
             LuaText.push(lua, uuid.toString());
             LuaText.push(lua, name);
             LuaText.push(lua, reason);
-            enterLua("saving " + name, 3, 0);
+            enterLua("saving " + name, "locking entity.data (its entity is gone)", 3, 0);
         } finally {
             lua.setTop(top);
         }
@@ -392,11 +393,44 @@ public final class LuaRuntime {
 
     /** Every call from Java into Lua (after loading the library) goes through here, so the watchdog sees it. */
     private void enterLua(String what, int arguments, int results) {
+        enterLua(what, what, arguments, results);
+    }
+
+    /**
+     * Every call from Java into Lua comes through here. row: its row in the profile report (debug/Profiler.java),
+     * the same for calls that differ only by a chunk or entity name, so the report doesn't get a row per chunk.
+     */
+    private void enterLua(String what, String row, int arguments, int results) {
         watchdog.enter(what); // what: for the console note if Lua gets stuck
+        long t0 = Profiler.startMain();
         try {
             lua.pCall(arguments, results);
         } finally {
+            Profiler.stopMain(row, t0);
             watchdog.exit();
+        }
+    }
+
+    /** Starts the profile's Lua part (profile.lua); also after a reload in the middle of a profile. */
+    public void profileStart() {
+        int top = lua.getTop();
+        try {
+            pushInternal("profile_start");
+            lua.pCall(0, 0); // not through enterLua: the profile's own setup is no row of its report
+        } finally {
+            lua.setTop(top);
+        }
+    }
+
+    /** The Lua rows of the profile so far (Profiler.addLua); the Lua part stops here. */
+    public String profileRows() {
+        int top = lua.getTop();
+        try {
+            pushInternal("profile_rows");
+            lua.pCall(0, 1);
+            return LuaText.string(lua, -1);
+        } finally {
+            lua.setTop(top);
         }
     }
 

@@ -8,7 +8,10 @@ import com.mojang.brigadier.tree.LiteralCommandNode;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
 import io.papermc.paper.command.brigadier.argument.ArgumentTypes;
+import io.github.kupfermeister.lullaby.debug.Profiler;
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import io.github.kupfermeister.lullaby.nms.Nms;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
@@ -22,7 +25,7 @@ import org.bukkit.entity.Player;
 /**
  * The built-in commands (Kupfermeister: everything necessary inside, nothing else built in): {@code /lullaby} with
  * {@code reload}, {@code version}, {@code data server|world <world>|chunk [path]} (chunk: the one you stand in) and
- * {@code run <code>}, {@code blenderbridge ...} (LullaBlendCommand), {@code mosaic ...} (mosaic/Mosaic.java), and {@code /lul}, which does exactly what
+ * {@code run <code>}, {@code profile start [seconds]|stop} (debug/Profiler.java), {@code silent [clear]} (debug/SilentErrors.java), {@code blenderbridge ...} (LullaBlendCommand), {@code mosaic ...} (mosaic/Mosaic.java), and {@code /lul}, which does exactly what
  * {@code /lullaby reload} does. Registered as a Brigadier command like LightForce. It needs the permission
  * {@code lullaby.command}, which ops have by default (paper-plugin.yml); {@code data} also needs {@code lullaby.data},
  * {@code run} also needs {@code lullaby.run}, {@code blenderbridge} also needs {@code lullaby.blenderbridge}.
@@ -74,6 +77,34 @@ final class LullabyCommand {
                                         })
                                         .executes(context -> showChunk(plugin, context.getSource(),
                                                 StringArgumentType.getString(context, "path"))))))
+                .then(Commands.literal("profile")
+                        .then(Commands.literal("start")
+                                .executes(context -> profileStart(plugin, context.getSource(), 0))
+                                .then(Commands.argument("seconds", com.mojang.brigadier.arguments.DoubleArgumentType.doubleArg(1, 86400))
+                                        .executes(context -> profileStart(plugin, context.getSource(),
+                                                com.mojang.brigadier.arguments.DoubleArgumentType.getDouble(context, "seconds")))))
+                        .then(Commands.literal("stop").executes(context -> {
+                            Profiler.Report report = plugin.engine().profileStop();
+                            if (report == null) {
+                                // FORMAT: /lullaby profile stop without a profile
+                                context.getSource().getSender().sendMessage(Component.text(
+                                        "No profile runs: start one with /lullaby profile start", NamedTextColor.RED));
+                                return 0;
+                            }
+                            showReport(plugin, context.getSource().getSender(), report);
+                            return Command.SINGLE_SUCCESS;
+                        })))
+                .then(Commands.literal("silent")
+                        .executes(context -> {
+                            for (Component line : SilentErrors.listing()) context.getSource().getSender().sendMessage(line);
+                            return Command.SINGLE_SUCCESS;
+                        })
+                        .then(Commands.literal("clear").executes(context -> {
+                            SilentErrors.clear();
+                            // FORMAT: /lullaby silent clear
+                            context.getSource().getSender().sendMessage(Component.text("Silent errors cleared", NamedTextColor.GREEN));
+                            return Command.SINGLE_SUCCESS;
+                        })))
                 .then(io.github.kupfermeister.lullaby.lullablend.LullaBlendCommand.build())
                 .then(io.github.kupfermeister.lullaby.mosaic.Mosaic.command(plugin)) // sound mosaicing: remove this line to remove it
                 .then(Commands.literal("run")
@@ -102,6 +133,41 @@ final class LullabyCommand {
         plugin.engine().runRaw(code, me == null ? null : me.getUniqueId(),
                 sender == null ? null : sender.getUniqueId(), fromBlock, who);
         return Command.SINGLE_SUCCESS;
+    }
+
+    /**
+     * {@code /lullaby profile start [seconds]}: with seconds, the report goes to whoever started it (the console if
+     * that player left) when the time is over.
+     */
+    private static int profileStart(Lullaby plugin, CommandSourceStack source, double seconds) {
+        org.bukkit.command.CommandSender sender = source.getSender();
+        java.util.UUID who = sender instanceof Player p ? p.getUniqueId() : null;
+        boolean started = plugin.engine().profileStart(seconds, report -> {
+            Player p = who == null ? null : Bukkit.getPlayer(who);
+            showReport(plugin, p != null ? p : (who == null ? sender : Bukkit.getConsoleSender()), report);
+        });
+        if (!started) {
+            // FORMAT: /lullaby profile start while one runs
+            sender.sendMessage(Component.text("A profile runs already: /lullaby profile stop ends it", NamedTextColor.RED));
+            return 0;
+        }
+        // FORMAT: /lullaby profile start
+        sender.sendMessage(Component.text(seconds > 0
+                ? "Profiling for " + (seconds == Math.rint(seconds) ? String.valueOf((long) seconds) : String.valueOf(seconds)) + " s; the report comes by itself"
+                : "Profiling: /lullaby profile stop ends it and shows the report", NamedTextColor.GREEN));
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private static void showReport(Lullaby plugin, org.bukkit.command.CommandSender to, Profiler.Report report) {
+        boolean console = !(to instanceof Player);
+        for (Component line : console ? report.console() : report.chat()) to.sendMessage(line);
+        Path folder = plugin.getDataPath().toAbsolutePath().getParent().getParent(); // the server folder
+        // FORMAT: where the full profile report is
+        if (report.fileProblem() == null) {
+            to.sendMessage(Component.text("Full report: " + folder.relativize(report.file().toAbsolutePath()).toString().replace('\\', '/'), NamedTextColor.GRAY));
+        } else {
+            to.sendMessage(Component.text("The full report could not be written: " + report.fileProblem(), NamedTextColor.RED));
+        }
     }
 
     /** "world minecraft:arena_7" for Engine.viewData. */

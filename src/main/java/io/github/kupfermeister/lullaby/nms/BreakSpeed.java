@@ -1,5 +1,7 @@
 package io.github.kupfermeister.lullaby.nms;
 
+import io.github.kupfermeister.lullaby.debug.Profiler;
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -152,6 +154,7 @@ public final class BreakSpeed {
             try {
                 channel.pipeline().remove(NAME);
             } catch (NoSuchElementException ignored) {
+                SilentErrors.drop(ignored);
                 continue; // never hooked or already closed
             }
             AttributeInstance real = player.getAttribute(Attributes.BLOCK_BREAK_SPEED);
@@ -170,6 +173,7 @@ public final class BreakSpeed {
         try {
             pipeline.addBefore(HandlerNames.PACKET_HANDLER, NAME, hook);
         } catch (NoSuchElementException | IllegalArgumentException ignored) {
+            SilentErrors.drop(ignored);
             return; // the connection closed in between
         }
         channel.eventLoop().execute(() -> {
@@ -286,6 +290,8 @@ public final class BreakSpeed {
         return a;
     }
 
+    private static final Profiler.Entry PROFILE_HOOK = Profiler.entry("packets: server-side mining (break speed)", Profiler.Where.NETWORK);
+
     private static final class Hook extends ChannelDuplexHandler {
         private final ServerPlayer player;
         private final int id; // the player's entity number (stays the same on respawn)
@@ -362,6 +368,7 @@ public final class BreakSpeed {
 
         @Override
         public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
+            long t = Profiler.start();
             if (msg instanceof ClientboundUpdateAttributesPacket p && p.getEntityId() == id) {
                 msg = rewrite(p);
             } else if (msg instanceof ClientboundBundlePacket bundle) {
@@ -378,6 +385,7 @@ public final class BreakSpeed {
                 }
                 if (changed) msg = new ClientboundBundlePacket(out);
             }
+            Profiler.stop(PROFILE_HOOK, t);
             super.write(ctx, msg, promise);
             if (msg instanceof ClientboundRespawnPacket && held) {
                 ctx.write(new ClientboundUpdateAttributesPacket(id, List.of(copy(0, List.of()))));

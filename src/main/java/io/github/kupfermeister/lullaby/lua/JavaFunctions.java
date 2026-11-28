@@ -32,6 +32,7 @@ final class JavaFunctions {
     // The watchdog's flag is checked at the start of every function added with add() (see Watchdog.java). Set by
     // fill; main thread only. Functions the library needs while reporting or loading use addFree (no check).
     private static Watchdog watchdog;
+    private static final long NANOS_BASE = System.nanoTime();
 
     /** Fills the table on top of the stack with every function. */
     static void fill(Lua lua, Engine engine, Slots slots) {
@@ -48,6 +49,27 @@ final class JavaFunctions {
         addFree(lua, "report", L -> {
             engine.errors().report(string(L, 1), string(L, 2), (int) L.toInteger(3), string(L, 4), string(L, 5));
             return 0;
+        });
+        // A library pcall that drops an error on purpose (I.silent in core.lua): place, message.
+        addFree(lua, "silent_error", L -> {
+            io.github.kupfermeister.lullaby.debug.SilentErrors.lua(string(L, 1), string(L, 2));
+            return 0;
+        });
+        // config show_silent_errors (true or false); once per load.
+        addFree(lua, "silent_config", L -> {
+            io.github.kupfermeister.lullaby.debug.SilentErrors.configure(engine.plugin().getComponentLogger(), L.toBoolean(1));
+            return 0;
+        });
+        // Nanoseconds since the plugin class loaded, as a Lua number (exact: a double holds whole numbers up to 2^53,
+        // 104 days). Only called while a profile runs (profile.lua, tasks.lua).
+        addFree(lua, "nanos", L -> {
+            L.push((double) (System.nanoTime() - NANOS_BASE));
+            return 1;
+        });
+        // The profile's number (Profiler.runNumber): profile.lua drops a measure{ } that began in an earlier profile.
+        addFree(lua, "profile_run", L -> {
+            L.push((double) io.github.kupfermeister.lullaby.debug.Profiler.runNumber());
+            return 1;
         });
         addFree(lua, "set_error_window", L -> {
             engine.errors().setWindowSeconds(L.toNumber(1));

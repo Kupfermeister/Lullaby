@@ -512,12 +512,14 @@ local function tag_value(name, value)
 			return "hover_event", { action = "show_text", value = #parts == 1 and parts[1] or { text = "", extra = parts } }
 		elseif kind == "item" then
 			local ok, it = pcall(lib.item_stack, rest)
+			if not ok then I.silent(it) end
 			if ok and it then return "hover_event", { action = "show_item", item = it } end
 		elseif kind == "entity" then
 			local found, e = pcall(lib.entity, rest)
-			if not found then e = nil end
+			if not found then I.silent(e); e = nil end
 			if not e then
 				local ok, p = pcall(lib.player, rest)
+				if not ok then I.silent(p) end
 				e = ok and p or nil
 			end
 			if e and e.uuid then
@@ -633,9 +635,14 @@ local EVENTS = { "click_event", "hover_event", "insertion", "shadow_color" }
 local function checked(parts, made)
 	local ok, bytes, items = pcall(J.component_from_table, I.wire({ text = "", extra = parts }))
 	if ok then return new_component(bytes, items) end
+	I.silent(bytes)
 	for i = 1, #parts do
-		if made[parts[i]] and not pcall(J.component_from_table, I.wire(parts[i])) then
-			for e = 1, #EVENTS do parts[i][EVENTS[e]] = nil end
+		if made[parts[i]] then
+			local fine, problem = pcall(J.component_from_table, I.wire(parts[i]))
+			if not fine then
+				I.silent(problem)
+				for e = 1, #EVENTS do parts[i][EVENTS[e]] = nil end
+			end
 		end
 	end
 	return new_component(J.component_from_table(I.wire({ text = "", extra = parts })))

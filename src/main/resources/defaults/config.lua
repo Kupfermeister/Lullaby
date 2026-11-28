@@ -27,6 +27,11 @@ return {
   -- The same error repeating within this many seconds is counted instead of shown again.
   error_repeat_seconds = 10,
 
+  -- Errors Lullaby itself catches and drops on purpose (a connection closed in between, a fallback). They are always
+  -- counted: /lullaby silent lists them. true: also write them into the console (the first of each place with its
+  -- details, then once a minute how many more came).
+  show_silent_errors = false,
+
   -- Most particles one particle{} call may send (positions x count; count 0 counts as 1). false: no limit.
   particle_limit = 100000,
 

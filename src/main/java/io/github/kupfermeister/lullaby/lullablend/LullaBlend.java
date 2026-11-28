@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby.lullablend;
 
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import io.github.kupfermeister.lullaby.nms.BlockEdit;
 import io.github.kupfermeister.lullaby.nms.BlockEngine;
 import io.github.kupfermeister.lullaby.nms.Nms;
@@ -412,6 +413,7 @@ public final class LullaBlend {
                     try {
                         return BlockEdit.turn(Nms.blockStateParse(text), turns, false);
                     } catch (RuntimeException e) {
+                        SilentErrors.drop(e);
                         return -1;
                     }
                 });
@@ -530,6 +532,7 @@ public final class LullaBlend {
                 try {
                     Files.deleteIfExists(file);
                 } catch (IOException ignored2) {
+                    SilentErrors.drop(ignored2);
                     // stays; harmless
                 }
                 say.accept("undone: " + undo.blocks() + " blocks are back"); // FORMAT

@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby.mosaic;
 
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
@@ -62,6 +63,7 @@ final class Dictionary {
                 entries.put(name, new Entry(name, hash, seconds, frames, real, tonality, spec));
             }
         } catch (IOException e) {
+            SilentErrors.drop(e);
             entries.clear(); // a broken cache is built again
         }
     }

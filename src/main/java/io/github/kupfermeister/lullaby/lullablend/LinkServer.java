@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby.lullablend;
 
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
@@ -66,6 +67,7 @@ final class LinkServer {
         try {
             socket.close();
         } catch (IOException ignored) {
+            SilentErrors.drop(ignored);
             // closing anyway
         }
     }
@@ -118,6 +120,7 @@ final class LinkServer {
                 d.writeUTF(name);
                 d.writeUTF(version);
             } catch (IOException ignored) {
+                SilentErrors.drop(ignored);
                 // in memory
             }
             out.add(b.toByteArray());
@@ -129,6 +132,7 @@ final class LinkServer {
                 d.writeByte(type);
                 d.writeUTF(text.length() > 20000 ? text.substring(0, 20000) : text);
             } catch (IOException ignored) {
+                SilentErrors.drop(ignored);
                 // in memory
             }
             out.add(b.toByteArray());
@@ -140,6 +144,7 @@ final class LinkServer {
             try {
                 socket.close();
             } catch (IOException ignored) {
+                SilentErrors.drop(ignored);
                 // closing anyway
             }
         }
@@ -155,11 +160,13 @@ final class LinkServer {
                 }
                 d.flush();
             } catch (IOException | InterruptedException ignored) {
+                SilentErrors.drop(ignored);
                 // the link is gone
             } finally {
                 try {
                     socket.close();
                 } catch (IOException ignored) {
+                    SilentErrors.drop(ignored);
                     // closing anyway
                 }
             }
@@ -228,6 +235,7 @@ final class LinkServer {
                     }
                 }
             } catch (EOFException | SocketException ignored) {
+                SilentErrors.drop(ignored);
                 // closed
             } catch (IOException e) {
                 sendError("LullaBlend link: " + e.getMessage()); // FORMAT

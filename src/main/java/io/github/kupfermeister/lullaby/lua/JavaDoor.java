@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby.lua;
 
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import io.github.kupfermeister.lullaby.nms.Nms;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
@@ -120,12 +121,14 @@ final class JavaDoor {
         try {
             return Class.forName(name, true, JavaDoor.class.getClassLoader());
         } catch (ClassNotFoundException | LinkageError e) {
+            SilentErrors.drop(e);
             // try the other plugins' class loaders below
         }
         for (Plugin plugin : Bukkit.getPluginManager().getPlugins()) {
             try {
                 return Class.forName(name, true, plugin.getClass().getClassLoader());
             } catch (ClassNotFoundException | LinkageError e) {
+                SilentErrors.drop(e);
                 // next plugin
             }
         }
@@ -185,6 +188,7 @@ final class JavaDoor {
                 try {
                     return c.getMethod(m.getName(), m.getParameterTypes());
                 } catch (NoSuchMethodException e) {
+                    SilentErrors.drop(e);
                     // not here
                 }
             }

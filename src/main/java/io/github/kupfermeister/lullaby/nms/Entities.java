@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby.nms;
 
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import io.github.kupfermeister.lullaby.lua.Wire;
 import io.papermc.paper.adventure.PaperAdventure;
 import java.util.ArrayList;
@@ -339,6 +340,7 @@ public final class Entities {
         try {
             uuid = UUID.fromString(uuidText);
         } catch (IllegalArgumentException e) {
+            SilentErrors.drop(e);
             return null;
         }
         ServerPlayer player = server().getPlayerList().getPlayer(uuid);

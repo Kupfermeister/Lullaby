@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby.event;
 
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import io.github.kupfermeister.lullaby.Engine;
 import io.github.kupfermeister.lullaby.lua.LuaText;
 import io.github.kupfermeister.lullaby.lua.ToLua;
@@ -345,6 +346,7 @@ public final class EventBridge implements Listener {
                 live.clear();
                 live.addAll(before);
             } catch (RuntimeException ignored) {
+                SilentErrors.drop(ignored);
                 // Paper's list takes removals only: what is left of it stays
             }
             // FORMAT: Paper refused the changed list (it only lets entries be removed, or refuses an entry)

@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby.nms;
 
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import io.github.kupfermeister.lullaby.lua.Wire;
@@ -139,6 +140,7 @@ public final class WorldRules {
             try {
                 return Files.isRegularFile(file) ? Files.readString(file, StandardCharsets.UTF_8).trim() : "";
             } catch (IOException e) {
+                SilentErrors.drop(e);
                 return "";
             }
         });

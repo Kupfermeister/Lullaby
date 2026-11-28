@@ -1,5 +1,7 @@
 package io.github.kupfermeister.lullaby.nms;
 
+import io.github.kupfermeister.lullaby.debug.Profiler;
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.datafixers.DSL;
 import com.mojang.serialization.DataResult;
@@ -167,6 +169,7 @@ public final class SavedData {
         try {
             write.get();
         } catch (Exception e) {
+            SilentErrors.drop(e);
             // the write reported its own error
         }
     }
@@ -176,6 +179,7 @@ public final class SavedData {
             BasicFileAttributes a = Files.readAttributes(file, BasicFileAttributes.class);
             return new Stamp(a.lastModifiedTime(), a.size());
         } catch (IOException e) {
+            SilentErrors.drop(e);
             return null; // no file
         }
     }
@@ -237,6 +241,17 @@ public final class SavedData {
      * swapped in; the one before stays as _old. {@code onMain}: errors are shown at once, else handed to the main thread.
      */
     private void write(CompoundTag root, long limit, boolean onMain) {
+        long t = onMain ? Profiler.OFF : Profiler.start(); // the data writer thread, timed for the profile report
+        try {
+            writeTimed(root, limit, onMain);
+        } finally {
+            Profiler.stop(PROFILE_WRITE, t);
+        }
+    }
+
+    private static final Profiler.Entry PROFILE_WRITE = Profiler.entry("data writer: writing saved data files", Profiler.Where.WORKER);
+
+    private void writeTimed(CompoundTag root, long limit, boolean onMain) {
         try {
             String text = new SnbtPrinterTagVisitor().visit(root) + "\n";
             byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
@@ -292,6 +307,7 @@ public final class SavedData {
         try {
             data = toTag(tree, new Place(null, name), slots, problems);
         } catch (Skip e) {
+            SilentErrors.drop(e);
             data = new CompoundTag();
         }
         if (!(data instanceof CompoundTag compound)) throw new IllegalStateException("Lullaby bug: " + name + " is not a table");
@@ -334,6 +350,7 @@ public final class SavedData {
                     try {
                         compound.put(key, toTag(e.getValue(), at.child(key), slots, problems));
                     } catch (Skip skip) {
+                        SilentErrors.drop(skip);
                         // left out; the problem is in the list
                     }
                 }
@@ -419,6 +436,7 @@ public final class SavedData {
             try {
                 tree = fromTag(data, new Place(null, name), version, addSlot, problems);
             } catch (Skip e) {
+                SilentErrors.drop(e);
                 tree = Wire.EMPTY;
             }
             return Wire.write(tree);
@@ -483,6 +501,7 @@ public final class SavedData {
                     try {
                         map.put(key, fromTag(e.getValue(), at.child(key), version, addSlot, problems));
                     } catch (Skip skip) {
+                        SilentErrors.drop(skip);
                         // left out; the problem is in the list
                     }
                 }
@@ -582,6 +601,7 @@ public final class SavedData {
         try {
             tag = toTag(tree, new Place(null, name), slots, ignored);
         } catch (Skip e) {
+            SilentErrors.drop(e);
             tag = StringTag.valueOf("(not saved: " + ignored.getLast() + ")"); // FORMAT
         }
         Component pretty = NbtUtils.toPrettyComponent(tag);

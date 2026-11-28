@@ -89,6 +89,13 @@ function I.warn(message, level)
 	I.report("warning", nil, level + 1, message, I.current_origin())
 end
 
+-- A pcall of the library that drops its error on purpose (a fallback) hands it here, so /lullaby silent lists it
+-- (debug/SilentErrors.java). The place is the library file and line that called this.
+function I.silent(message)
+	local info = debug_getinfo(2, "Sl")
+	J.silent_error((info.short_src:match("[^/]+$") or "?") .. ":" .. info.currentline, tostring(message))
+end
+
 -- Calls f(...) and reports an error instead of raising it. Returns ok, result.
 function I.protected(origin, f, ...)
 	local n, args = select("#", ...), { ... }
@@ -278,6 +285,7 @@ local DEFAULTS = {
 	lullablend_port = false,
 	lullablend_bind = "0.0.0.0",
 	custom_hardness = false, -- nms/BreakSpeed.java
+	show_silent_errors = false, -- debug/SilentErrors.java
 }
 
 -- Reads config.lua (a Lua file that returns a table) with nothing in reach, fills in defaults for missing keys.
@@ -507,6 +515,14 @@ function I.setup()
 		hardness = DEFAULTS.custom_hardness
 	end
 	J.break_speed_config(hardness)
+	local silent = I.config.show_silent_errors
+	if silent ~= true and silent ~= false then
+		-- FORMAT: bad show_silent_errors in the config
+		J.report("warning", "plugins/lullaby/config.lua", -1, "loading the config",
+			"show_silent_errors must be true or false (using false)")
+		silent = false
+	end
+	J.silent_config(silent)
 	-- Sound mosaicing (mosaic/Mosaic.java): Java checks the whole section. Remove these lines to remove the feature.
 	local mosaic = I.config.sound_mosaicing
 	local problem = J.mosaic_config(I.wire(type(mosaic) == "table" and mosaic or {}))

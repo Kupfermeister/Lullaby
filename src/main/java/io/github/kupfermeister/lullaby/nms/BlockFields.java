@@ -1,5 +1,6 @@
 package io.github.kupfermeister.lullaby.nms;
 
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -297,6 +298,7 @@ public final class BlockFields {
         try {
             tags = b.builtInRegistryHolder().tags().toList();
         } catch (RuntimeException notBound) {
+            SilentErrors.drop(notBound);
             tags = List.of();
         }
         ORIGINALS.put(b, new Original(values, tags));

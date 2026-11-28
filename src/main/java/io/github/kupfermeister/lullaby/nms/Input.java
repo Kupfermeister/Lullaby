@@ -1,5 +1,7 @@
 package io.github.kupfermeister.lullaby.nms;
 
+import io.github.kupfermeister.lullaby.debug.Profiler;
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -236,6 +238,7 @@ public final class Input {
             try {
                 channel.pipeline().remove(NAME);
             } catch (NoSuchElementException ignored) {
+                SilentErrors.drop(ignored);
                 // never hooked (its connection had no packet handler) or already closed
             }
         }
@@ -249,19 +252,24 @@ public final class Input {
         try {
             pipeline.addBefore(HandlerNames.PACKET_HANDLER, NAME, HOOK);
         } catch (NoSuchElementException ignored) {
+            SilentErrors.drop(ignored);
             // the connection closed in between
         }
     }
 
     /** In each player's pipeline: wraps input packets while scripts listen. Netty's threads: no Lua, no game. */
+    private static final Profiler.Entry PROFILE_HOOK = Profiler.entry("packets: the input event (wrapping input packets)", Profiler.Where.NETWORK);
+
     @ChannelHandler.Sharable
     private static final class Hook extends ChannelInboundHandlerAdapter {
         @Override
         @SuppressWarnings("unchecked")
         public void channelRead(ChannelHandlerContext ctx, Object msg) {
+            long t = Profiler.start();
             if (target != null && msg instanceof Packet<?> packet && KINDS.containsKey(packet.type())) {
                 msg = new Held((Packet<ServerGamePacketListener>) packet);
             }
+            Profiler.stop(PROFILE_HOOK, t);
             ctx.fireChannelRead(msg);
         }
     }

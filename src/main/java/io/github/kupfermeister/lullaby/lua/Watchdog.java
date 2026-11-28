@@ -59,6 +59,7 @@ public final class Watchdog {
                 }
             }
         } catch (InterruptedException e) {
+            io.github.kupfermeister.lullaby.debug.SilentErrors.drop(e);
             // plugin disabled
         }
     }

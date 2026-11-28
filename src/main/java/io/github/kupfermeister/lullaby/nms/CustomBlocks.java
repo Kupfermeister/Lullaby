@@ -1,5 +1,7 @@
 package io.github.kupfermeister.lullaby.nms;
 
+import io.github.kupfermeister.lullaby.debug.Profiler;
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import com.mojang.datafixers.util.Pair;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
@@ -395,6 +397,7 @@ public final class CustomBlocks {
         try {
             return carrier.builtInRegistryHolder().tags().toList();
         } catch (IllegalStateException | NullPointerException notBoundYet) {
+            SilentErrors.drop(notBoundYet);
             return List.of(); // before the data packs are loaded; serverLoaded binds them again
         }
     }
@@ -1137,6 +1140,7 @@ public final class CustomBlocks {
             if (pipeline.get(HandlerNames.UNBUNDLER) != null) pipeline.addAfter(HandlerNames.UNBUNDLER, NAME, h);
             else if (pipeline.get(HandlerNames.PACKET_HANDLER) != null) pipeline.addBefore(HandlerNames.PACKET_HANDLER, NAME, h);
         } catch (NoSuchElementException | IllegalArgumentException ignored) {
+            SilentErrors.drop(ignored);
             // closed in between
         }
     }
@@ -1145,6 +1149,9 @@ public final class CustomBlocks {
      * One per player; Netty's thread of that player only. Reads {@link #maps}; keeps the entity numbers it showed,
      * per chunk and block (packed positions), to remove them when the game forgets the chunk or the block changes.
      */
+    private static final Profiler.Entry PROFILE_HOOK =
+            Profiler.entry("packets: custom block looks and shown entities (register_block{ })", Profiler.Where.NETWORK);
+
     private static final class ClientHook extends ChannelDuplexHandler {
         private final ServerPlayer player;
         /** Chunk → block position → the entities shown there. */
@@ -1196,7 +1203,9 @@ public final class CustomBlocks {
                 return;
             }
             List<Packet<?>> after = new ArrayList<>(0);
+            long t = Profiler.start();
             Packet<?> out = rewrite(p, m, after);
+            Profiler.stop(PROFILE_HOOK, t);
             if (out != null) super.write(ctx, out, promise);
             else promise.setSuccess(); // dropped (particles = false): nothing goes out
             // What this hook adds (sounds, entities) goes out at once: a write alone waits for the next flush, which

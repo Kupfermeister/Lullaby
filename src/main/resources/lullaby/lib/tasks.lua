@@ -30,6 +30,33 @@ local in_final = {}                             -- coroutine (or I.MAIN) -> how 
 local pool = {}                                 -- idle coroutines to reuse
 local POOL_MAX = 64
 
+-- Profiling (profile.lua): while a profile runs, every resume of a task and every final is timed. A task also keeps
+-- how long it has waited so far (task.paused), so measure{ } can take its waits off.
+local P, nanos = I.profile, J.nanos
+
+-- A row's name: what started the task and where its function is ("PlayerJoinEvent (on): scripts/join.lua:12").
+local key_cache = setmetatable({}, { __mode = "k" }) -- function -> { origin, key } (handlers reuse task tables)
+local function slice_key(task)
+	local key = task.pkey
+	if key then return key end
+	local f, origin = task.f, task.origin or "?"
+	local cached = key_cache[f]
+	if cached and cached[1] == origin then
+		key = cached[2]
+	else
+		local info = debug_getinfo(f, "S")
+		key = origin .. ": " .. info.short_src .. ":" .. info.linedefined -- FORMAT: a script row of the profile report
+		key_cache[f] = { origin, key }
+	end
+	task.pkey = key
+	return key
+end
+
+local function final_key(task)
+	local info = debug_getinfo(task.final, "S")
+	return "final of " .. (task.origin or "?") .. ": " .. info.short_src .. ":" .. info.linedefined -- FORMAT
+end
+
 -- The body of every task coroutine: runs one job, then offers itself for the next one.
 local function worker(job)
 	while true do
@@ -45,6 +72,12 @@ function I.current_origin()
 	return task and task.origin or nil
 end
 
+-- The task running now (nil outside a task), for measure{ } (profile.lua).
+function I.current_task()
+	local co = co_running()
+	return co and co_task[co] or nil
+end
+
 -- true when the code running now may wait: inside a task, not inside a final (for library functions that wait).
 function I.can_wait()
 	local co = co_running()
@@ -54,7 +87,13 @@ end
 local function run_final(task)
 	local key = co_running() or I.MAIN
 	in_final[key] = (in_final[key] or 0) + 1
-	I.protected("final of " .. task.origin, task.final, unpack(task.args, 1, task.args.n)) -- FORMAT
+	if P.on then
+		local t0, outer = P.begin()
+		I.protected("final of " .. task.origin, task.final, unpack(task.args, 1, task.args.n)) -- FORMAT
+		P.finish(t0, outer, final_key, task)
+	else
+		I.protected("final of " .. task.origin, task.final, unpack(task.args, 1, task.args.n)) -- FORMAT
+	end
 	in_final[key] = in_final[key] - 1
 end
 
@@ -76,7 +115,18 @@ end
 -- Resumes a task and handles what it did: waited, finished, stopped itself or failed.
 local function step(task, ...)
 	local co = task.co
-	local ok, what, ticks = co_resume(co, ...)
+	local ok, what, ticks
+	if P.on then
+		local t0, outer = P.begin()
+		-- a wait counts only if it began in this profile (paused_run)
+		if task.paused_at and task.paused_run == P.run then task.paused = (task.paused or 0) + (t0 - task.paused_at) end
+		task.paused_at = nil
+		ok, what, ticks = co_resume(co, ...)
+		P.finish(t0, outer, slice_key, task)
+		if ok and what == WAIT then task.paused_at, task.paused_run = nanos(), P.run end
+	else
+		ok, what, ticks = co_resume(co, ...)
+	end
 	if ok and what == WAIT then
 		if task.pending_stop ~= nil then -- stopped while it was busy starting another task
 			co_task[co] = nil
@@ -133,6 +183,7 @@ function I.start_handler(f, e, origin)
 	if task.alive then return true end
 	task.f, task.origin, task.co, task.args[1] = nil, nil, nil, nil
 	task.pending_stop, task.force_stop, task.wake = nil, nil, nil
+	task.pkey, task.paused, task.paused_at, task.paused_run = nil, nil, nil, nil
 	if n < POOL_MAX then task_pool[#task_pool + 1] = task end
 	return false
 end

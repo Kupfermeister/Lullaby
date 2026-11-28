@@ -88,8 +88,10 @@ public final class Fields {
 
     /** {@code <what>: unknown field <key> (it takes "a", "b" or "c")}; also for Lua (J.unknown_field, message{}). */
     public static String unknownField(String what, String key, java.util.Collection<String> known) {
-        // FORMAT: an action got a field it doesn't take
-        return what + ": unknown field " + key + " (it takes " + names(known) + ")";
+        java.util.List<String> names = known.stream().filter(n -> !n.isEmpty()).toList();
+        // FORMAT: an action got a field it doesn't take (measure{ } takes only values in order: no names)
+        if (names.isEmpty()) return what + ": unknown field " + key + " (it takes no named fields)";
+        return what + ": unknown field " + key + " (it takes " + names(names) + ")";
     }
 
     /** The raw value (null if missing), for fields read by a codec or by other code. */

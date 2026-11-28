@@ -1,5 +1,7 @@
 package io.github.kupfermeister.lullaby.nms;
 
+import io.github.kupfermeister.lullaby.debug.Profiler;
+import io.github.kupfermeister.lullaby.debug.SilentErrors;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
@@ -113,7 +115,13 @@ public final class BlockEngine {
     public static <T> void work(Supplier<T> job, Consumer<T> onMain, Consumer<RuntimeException> onError) {
         worker.execute(() -> {
             try {
-                T result = job.get();
+                long t = Profiler.start();
+                T result;
+                try {
+                    result = job.get();
+                } finally {
+                    Profiler.stop(PROFILE_WORKER, t);
+                }
                 TO_MAIN.add(() -> onMain.accept(result));
             } catch (RuntimeException e) {
                 TO_MAIN.add(() -> onError.accept(e));
@@ -338,6 +346,7 @@ public final class BlockEngine {
             pipeline.addBefore(HandlerNames.PACKET_HANDLER, NAME, h);
             view.hook = h;
         } catch (NoSuchElementException | IllegalArgumentException ignored) {
+            SilentErrors.drop(ignored);
             // closed in between
         }
     }
@@ -348,6 +357,7 @@ public final class BlockEngine {
         try {
             player.connection.connection.channel.pipeline().remove(NAME);
         } catch (NoSuchElementException ignored) {
+            SilentErrors.drop(ignored);
             // not there
         }
     }
@@ -365,6 +375,10 @@ public final class BlockEngine {
      * In a viewer's pipeline, outgoing side: after each chunk it adds the fake blocks of that chunk, and it changes
      * the server's own block updates at fake cells into the fake block. Netty's threads: reads only the snapshot.
      */
+    private static final Profiler.Entry PROFILE_WORKER = Profiler.entry("block worker: building block edits", Profiler.Where.WORKER);
+    private static final Profiler.Entry PROFILE_HOOK = Profiler.entry(
+            "packets: fake blocks of the block engine (LullaBlend previews)", Profiler.Where.NETWORK);
+
     private static final class Hook extends ChannelOutboundHandlerAdapter {
         private final View view;
         private final ServerPlayer player;
@@ -389,6 +403,7 @@ public final class BlockEngine {
             }
             if (msg instanceof ClientboundLevelChunkWithLightPacket chunk) {
                 super.write(ctx, msg, promise);
+                long t = Profiler.start(); // the fake sections added after the chunk (their sending included)
                 int minY = player.level().getMinSectionY(), maxY = player.level().getMaxSectionY();
                 for (int sy = minY; sy <= maxY; sy++) {
                     BlockEdit.Section s = fake.get(SectionPos.asLong(chunk.x(), sy, chunk.z()));
@@ -402,23 +417,28 @@ public final class BlockEngine {
                     }
                     ctx.write(new ClientboundSectionBlocksUpdatePacket(SectionPos.of(chunk.x(), sy, chunk.z()), cells));
                 }
+                Profiler.stop(PROFILE_HOOK, t);
                 return;
             }
             if (msg instanceof ClientboundBlockUpdatePacket update) {
                 BlockPos pos = update.getPos();
+                long t = Profiler.start();
                 int f = fakeAt(fake, pos);
+                Profiler.stop(PROFILE_HOOK, t);
                 super.write(ctx, f == -1 ? msg : new ClientboundBlockUpdatePacket(pos, Block.stateById(f)), promise);
                 return;
             }
             if (msg instanceof ClientboundSectionBlocksUpdatePacket update) {
                 boolean[] changed = {false};
                 Map<Long, Short2ObjectOpenHashMap<BlockState>> out = new HashMap<>();
+                long t = Profiler.start();
                 update.runUpdates((pos, state) -> {
                     int f = fakeAt(fake, pos);
                     if (f != -1) changed[0] = true;
                     out.computeIfAbsent(SectionPos.asLong(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4), k -> new Short2ObjectOpenHashMap<>())
                             .put(SectionPos.sectionRelativePos(pos), f == -1 ? state : Block.stateById(f));
                 });
+                Profiler.stop(PROFILE_HOOK, t);
                 if (!changed[0]) {
                     super.write(ctx, msg, promise);
                     return;

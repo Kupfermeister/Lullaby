@@ -422,6 +422,8 @@ T.blueprint = {
 T.world = {
 	kind = "object", vanilla = "net.minecraft.server.level.ServerLevel", identity = "dimension id",
 	accepts = "world, id text (\"overworld\")", arg = "DimensionArgument", save = "id",
+	built = "2026-11-28: register_world{ } (generator, dimension, gamerules, game_mode, inventory group, forced_spawn, "
+		.. "marks, blocks, entering, leaving); fields marks and template; copy_world{ regions, seed }; teleport{ world = }",
 }
 T.chunk = {
 	kind = "object", vanilla = "net.minecraft.world.level.chunk.LevelChunk", identity = "world + chunk_pos",
@@ -447,6 +449,10 @@ T.block_entity = {
 T.inventory = {
 	kind = "object", vanilla = "net.minecraft.world.Container (a chest's slots, a player's inventory)",
 	identity = "its holder", arg = "SlotArgument / SlotsArgument for slots", save = false,
+	built = "2026-11-28: players only: player.inventory, player.ender_chest (live), called with { world = } or "
+		.. "{ inventory = } for an inventory group's saved one (nms/PlayerGroups.java); identity player + ender + group; "
+		.. "inv.item_in_slot{ slot = } (Paper's number or vanilla's slot name), modify_inventory_slot{ }. Chests and "
+		.. "entities later.",
 }
 T.menu = {
 	kind = "object", vanilla = "net.minecraft.world.inventory.AbstractContainerMenu (an open window, real or fake)",

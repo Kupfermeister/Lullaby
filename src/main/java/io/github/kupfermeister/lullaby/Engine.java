@@ -13,6 +13,7 @@ import io.github.kupfermeister.lullaby.nms.Input;
 import io.github.kupfermeister.lullaby.nms.Nms;
 import io.github.kupfermeister.lullaby.nms.SavedData;
 import io.github.kupfermeister.lullaby.nms.ScriptCommands;
+import io.github.kupfermeister.lullaby.nms.WorldRules;
 import io.github.kupfermeister.lullaby.nms.Worlds;
 import io.papermc.paper.event.server.ServerResourcesReloadedEvent;
 import java.io.IOException;
@@ -106,6 +107,7 @@ public final class Engine {
     private final ChunkData chunks; // c.data inside the chunks; reset at every reload
     private final EntityData entityData; // entity.data and player.data; reset at every reload
     private final Worlds worlds; // world folders; lives as long as the plugin, so a copy outlasts a reload
+    private final WorldRules worldRules; // register_world{ }: its player listeners live as long as the plugin
 
     Engine(Lullaby plugin) {
         this.plugin = plugin;
@@ -128,11 +130,28 @@ public final class Engine {
         this.entityData = new EntityData(dataReporter, this::listenForEntities, this::listenForPlayers);
         listenForSaves();
         this.worlds = new Worlds(dataFolder.resolve("temp"));
+        this.worldRules = new WorldRules();
+        worlds.rules(worldRules);
+        worldRules.listen(plugin, this::worldEvent);
         ClientEntities.plugin(plugin); // its persist listeners
     }
 
     public Worlds worlds() {
         return worlds;
+    }
+
+    public WorldRules worldRules() {
+        return worldRules;
+    }
+
+    /** A player got into (or left) a world whose register_world{ } has entering (or leaving): Lua runs it. */
+    private void worldEvent(String kind, UUID player, String world, String from, String cause) {
+        if (runtime == null) return;
+        try {
+            runtime.worldEvent(kind, player, world, from, cause);
+        } catch (RuntimeException e) {
+            internalError("register_world{} " + kind, e);
+        }
     }
 
     public ChunkData chunks() {

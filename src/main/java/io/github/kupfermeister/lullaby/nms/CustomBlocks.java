@@ -258,14 +258,22 @@ public final class CustomBlocks {
         }
     }
 
-    // ---- per-world hardness (register_block{ world = ... }), with custom_hardness on ----
+    // ---- per-world hardness (register_world{ blocks = }), with custom_hardness on ----
 
     /** world → hardness by state number (NaN: the block's own). Swapped whole at each load; main thread reads it. */
     private static Map<ResourceKey<Level>, float[]> worldHardness = Map.of();
 
+    /** The world's hardness table: its own, or (a copy) its template's; null if none. Main thread. */
+    private static float[] hardnessIn(Level level) {
+        float[] h = worldHardness.get(level.dimension());
+        if (h != null || worldHardness.isEmpty() || WorldRules.instance == null) return h;
+        String id = level.dimension().identifier().toString(), ruled = WorldRules.instance.ruleWorld(id);
+        return ruled.equals(id) ? null : worldHardness.get(Nms.worldKey(ruled));
+    }
+
     /** Whether the state has another hardness in that world than its own. Main thread. */
     public static boolean hasWorldHardness(Level level, BlockState state) {
-        float[] h = worldHardness.get(level.dimension());
+        float[] h = hardnessIn(level);
         int id = Block.getId(state);
         return h != null && id >= 0 && id < h.length && !Float.isNaN(h[id]);
     }
@@ -273,11 +281,11 @@ public final class CustomBlocks {
     /**
      * Mining progress per tick, as vanilla works it out (BlockBehaviour.getDestroyProgress: the player's speed on the
      * block over its hardness, over 30 with the right tool for drops or 100 without; hardness -1 never), with the
-     * world's hardness instead of the block's when register_block{ world = } gives one. Vanilla has no other way to
+     * world's hardness instead of the block's when register_world{ blocks = } gives one (a copy: its template's). Vanilla has no other way to
      * take a hardness per world, so this is its formula with that one input changed. Main thread.
      */
     public static float destroyProgress(BlockState state, ServerPlayer player, BlockPos pos) {
-        float[] h = worldHardness.get(player.level().dimension());
+        float[] h = hardnessIn(player.level());
         int id = Block.getId(state);
         if (h == null || id < 0 || id >= h.length || Float.isNaN(h[id])) return state.getDestroyProgress(player, player.level(), pos);
         float hardness = h[id];
@@ -637,17 +645,16 @@ public final class CustomBlocks {
     }
 
     /**
-     * register_block{ world = , hardness = }: the hardness of a block or group in one world only. Only the server
+     * register_world{ blocks = { [id] = { hardness = } } } (sent as a register_block{ } with world): the hardness of a block or group in one world only. Only the server
      * uses it (its mining, with custom_hardness on: the games are told they can't mine), so no other field can be
      * per world. Gives back the world's id.
      */
     private static String worldDecl(Decl d, boolean customHardness, Map<ResourceKey<Level>, float[]> wh) {
         Fields f = new Fields("register_block{}", d.fields);
         Object w = f.raw("world");
-        String worldId = w instanceof String s ? Nms.worldId(s) : null;
-        if (worldId == null) throw f.wrong("world", "a loaded world's name or id, like \"lobby\" or \"minecraft:overworld\"", w);
+        String worldId = Worlds.fullId("register_world{}", "id", w instanceof String s ? s : null);
         if (!d.carrier.isEmpty() || !d.appearance.isEmpty()) {
-            throw new IllegalArgumentException("register_block{} with world: only hardness can differ per world (no carrier or appearance)");
+            throw new IllegalArgumentException("register_world{} blocks: only hardness can differ per world (no carrier or appearance)");
         }
         f.required("hardness", "a number");
         float hardness = (float) f.number("hardness", 0);

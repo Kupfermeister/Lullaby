@@ -48,7 +48,7 @@ for name, number in gmatch(J.entity_fields(), "([%w_]+)=(%d+)") do
 	entity_names[#entity_names + 1] = name
 end
 local ENTITY_HAS = concat(entity_names, ", ")
-local PLAYER_HAS = "name, online, " .. ENTITY_HAS
+local PLAYER_HAS = "name, online, inventory, ender_chest, " .. ENTITY_HAS
 local CLIENT_HAS = "viewers, " .. ENTITY_HAS
 
 -- What a blueprint holds besides type: modify_entity's fields (Java's list, Entities.java Change), names only.
@@ -83,6 +83,8 @@ local PLAYER_META = {
 		if key == "name" then return J.player_name(slot_of[p]) end
 		if key == "online" then return J.player_online(slot_of[p]) end
 		if key == "data" then return I.entity_data(p, true, 2) end
+		if key == "inventory" then return I.player_inventory(p, false) end -- inventories.lua
+		if key == "ender_chest" then return I.player_inventory(p, true) end
 		if key == "blueprint" then return nil end -- players can't be made from a blueprint
 		return entity_field(p, key, "player", PLAYER_HAS) -- a player is an entity too (nil while offline)
 	end,
@@ -118,6 +120,8 @@ field: uuid | text | The UUID, lowercase with dashes. Also while offline.
 field: string | text | The text form: the UUID. player(p.string) gives the player again (entity(p.string) too, while online).
 field: name | text · nil | The name; for an offline player the one the server last saw (nil if it never saw one).
 field: online | boolean | Whether the player is online now.
+field: inventory | inventory | The player's inventory as it is now (live), also offline (then it reads and changes the player file). player.inventory{ world = "arena" } gives the saved inventory of that world's inventory group (see register_world{ }); for the group the player is in now that is the live one.
+field: ender_chest | inventory | The player's ender chest, live; player.ender_chest{ world = "arena" } that group's, as for inventory.
 field: data | table | Saved data of this player, a table that stays like server.data (it takes the same values, see server). It is entity.data, the same field, kept in the player's own file (playerdata/<uuid>.dat in the main world's folder), so it travels with that file. Works online and offline: an offline player's data is read from the file, and a change is written into the file at the next save. A player who never joined has no file yet: then player.data is an error. player.data = { } starts over.
 set: data | player.data = { } (a new table)
 note: player.data reaches the player file when Paper saves the player: at quit, on Paper's timer for each online player (player-auto-save in paper-global.yml), at reload and stop. If something else changes an offline player's file (a tool), the file wins when they join.
@@ -365,24 +369,33 @@ name: teleport{ }
 kind: doing
 group: Entities
 words: tp move warp location place world travel
-syntax: teleport{ entity = entity | player | client_entity, location = location }
+syntax: teleport{ entity = entity | player | client_entity, location = location }   teleport{ entity = player, world = world | text }
 lead: Teleports an entity or an online player, as /tp does, also into another world: its fall speed is reset unless it is gliding, and a mob stops walking its path. A client_entity moves on its viewers' screens; a display glides there over its display_data teleport_duration.
 arg: entity | entity · player · client_entity | What to teleport.
-arg: location | location | Where to, with the direction it then looks (yaw, pitch).
+arg: location? | location | Where to, with the direction it then looks (yaw, pitch). Give location or world.
+arg: world? | world · text | Instead of a location: into this world, where its register_world{ } sends players: its forced_spawn, else (a player) where they last were in that world, else the world's spawn.
 returns: boolean (false if the entity is gone or the teleport was refused, for example by another plugin)
 try: /lullaby run teleport{ entity = me, location = location(world("overworld"), vec3(0.5, 64, 0.5), yaw_pitch(90, 0)) }
 example:
   teleport{ entity = player, location = location(world("overworld"), vec3(0.5, 64, 0.5), yaw_pitch(90, 0)) }
+  teleport{ entity = player, world = "survival" }
 expert: Thread | main thread, like every script
 expert: Cost | 5–30 µs, into another world more (guess, not measured)
 expert: Under the hood | one Lua → Java call; vanilla teleportTo, the same steps as /tp
-expert: Can fail | an unknown field, location missing or not a location, a location outside the world (/tp refuses it too) or in a world that isn't loaded
+expert: Can fail | an unknown field, neither or both of location and world, location not a location, a world that isn't loaded, a location outside the world (/tp refuses it too) or in a world that isn't loaded
 expert: Reload | changes stay
 expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
 status: unconfirmed
 ]]
 function lib.teleport(a)
 	local t = entity_action("teleport", a, "teleport{ entity = player, location = place }")
+	if a.world ~= nil then
+		local w = kind_of[a.world] == "world" and a.world or type(a.world) == "string" and lib.world(a.world) or nil
+		-- FORMAT: teleport{} world that is not a loaded world
+		if not w then error("teleport{}: world must be a loaded world or its name, got " .. (type(a.world) == "string"
+			and "\"" .. a.world .. "\" (not loaded)" or I.type_name(a.world)), 2) end
+		t.world = slot_of[w]
+	end
 	local l = a.location
 	if l ~= nil then
 		-- FORMAT: teleport{} location of the wrong kind

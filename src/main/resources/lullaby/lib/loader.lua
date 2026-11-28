@@ -77,10 +77,11 @@ function I.load_all()
 		exists[path] = true
 		order[#order + 1] = path
 	end
-	I.loading = true -- register_command{} and register_block{} work only now (see commands.lua, blocks.lua)
+	I.loading = true -- register_command{}, register_block{} and register_world{} work only now (commands.lua, blocks.lua, worlds.lua)
 	I.blocks_begin()
 	for i = 1, #order do load_file(order[i]) end
 	I.loading = false
+	I.worlds_declared() -- worlds.lua: all register_world{ } at once, before the blocks (their worlds exist then)
 	I.blocks_declared() -- blocks.lua: all register_block{ } at once, so a removed one is seen as removed
 	return count
 end

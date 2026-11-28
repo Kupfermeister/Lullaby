@@ -100,7 +100,7 @@ public final class BreakSpeed {
         Bukkit.getPluginManager().registerEvent(PlayerJoinEvent.class, JOINS, EventPriority.LOWEST, (listener, e) -> {
             if (e instanceof PlayerJoinEvent join) hook(((org.bukkit.craftbukkit.entity.CraftPlayer) join.getPlayer()).getHandle());
         }, plugin);
-        // A block with another hardness in this world (register_block{ world = }): vanilla decides at the first hit
+        // A block with another hardness in this world (register_world{ blocks = }): vanilla decides at the first hit
         // whether it breaks at once from the block's own hardness. Here that decision uses the world's: at once ->
         // vanilla's insta break; not at once although vanilla would -> vanilla's start is stopped and its mining
         // fields set as vanilla sets them, so the tick below mines it.

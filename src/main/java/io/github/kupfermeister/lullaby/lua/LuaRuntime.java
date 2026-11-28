@@ -28,7 +28,7 @@ import party.iroiro.luajava.luajit.LuaJit;
 public final class LuaRuntime {
 
     private static final String[] LIBRARY = {"core", "values", "tasks", "events", "entities", "blocks", "effects", "lazy",
-            "commands", "data", "worlds", "loader", "java"};
+            "commands", "data", "worlds", "inventories", "loader", "java"};
 
     private final Lua lua;
     private final Slots slots = new Slots();
@@ -202,6 +202,26 @@ public final class LuaRuntime {
             LuaText.push(lua, name);
             LuaText.push(lua, reason);
             enterLua("saving " + name, 3, 0);
+        } finally {
+            lua.setTop(top);
+        }
+    }
+
+    /**
+     * register_world{ }'s entering or leaving function runs as a task (worlds.lua I.world_event): kind, the player's
+     * UUID, the world, the other world (nil), the cause.
+     */
+    public void worldEvent(String kind, UUID player, String world, String other, String cause) {
+        int top = lua.getTop();
+        try {
+            pushInternal("world_event");
+            LuaText.push(lua, kind);
+            LuaText.push(lua, player.toString());
+            LuaText.push(lua, world);
+            if (other == null) lua.pushNil();
+            else LuaText.push(lua, other);
+            LuaText.push(lua, cause);
+            enterLua("register_world{} " + kind, 5, 0);
         } finally {
             lua.setTop(top);
         }

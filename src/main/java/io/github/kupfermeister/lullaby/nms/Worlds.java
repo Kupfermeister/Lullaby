@@ -88,6 +88,8 @@ public final class Worlds {
         final List<String> ids;
         volatile String error;
         boolean done; // main thread only: set by tick, after the ids are free again
+        Long seed; // copy_world{ seed = }: written into the copy on the main thread when the copy is in place
+        String copy; // the copy's id (copies only)
 
         Job(List<String> ids) {
             this.ids = ids;
@@ -95,6 +97,7 @@ public final class Worlds {
     }
 
     private final Path temp;
+    private WorldRules rules; // set once by Engine: templates of copies
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "Lullaby world files");
         thread.setDaemon(true); // a stop mid-copy leaves only a temp folder, deleted at the next start
@@ -136,10 +139,22 @@ public final class Worlds {
         worker.shutdown();
     }
 
-    /** Once per tick: frees the ids of finished jobs. */
+    public void rules(WorldRules rules) {
+        this.rules = rules;
+    }
+
+    /** Once per tick: frees the ids of finished jobs (a copy's new seed is written first, before anyone can load it). */
     public void tick() {
         Job job;
         while ((job = finished.poll()) != null) {
+            if (job.copy != null) rules.forgetTemplate(job.copy);
+            if (job.error == null && job.seed != null) {
+                try {
+                    WorldRules.changeSeed(job.copy, job.seed);
+                } catch (RuntimeException e) {
+                    job.error = e.getMessage();
+                }
+            }
             job.ids.forEach(busy::remove);
             job.done = true;
         }
@@ -198,7 +213,7 @@ public final class Worlds {
     public String create(Object wire) {
         String what = "create_world{}";
         Fields a = new Fields(what, wire);
-        String id = id(what, "id", a.text("id", null));
+        String id = fullId(what, "id", a.text("id", null));
         String generator = a.choice("generator", names(GENERATORS), "normal");
         boolean isVoid = generator.equals("void"), isFlat = generator.equals("flat");
         String biome = null;
@@ -245,7 +260,7 @@ public final class Worlds {
     /** load_world{}: loads a world from its folder (already loaded: nothing happens); gives its id. */
     public String load(String text) {
         String what = "load_world{}";
-        String id = id(what, "id", text);
+        String id = fullId(what, "id", text);
         if (loaded(id)) return id;
         refuseBusy(what, id);
         if (!Files.isDirectory(folder(id))) throw noWorld(what, id);
@@ -261,7 +276,7 @@ public final class Worlds {
      */
     public boolean unload(String text, boolean save, Location to) {
         String what = "unload_world{}";
-        String id = id(what, "world", text);
+        String id = fullId(what, "world", text);
         return unload(what, id, save, to);
     }
 
@@ -272,7 +287,7 @@ public final class Worlds {
      */
     public void delete(String text, Location to) {
         String what = "delete_world{}";
-        String id = id(what, "id", text);
+        String id = fullId(what, "id", text);
         refuseMain(what, id, "deleted");
         refuseBusy(what, id);
         Path folder = folder(id);
@@ -287,16 +302,26 @@ public final class Worlds {
         try {
             Files.createDirectories(temp);
             move(folder, trash);
+            rules.forgetTemplate(id);
         } catch (IOException e) {
             // FORMAT: delete_world{} could not move the folder away
             throw new IllegalStateException(what + ": can't delete \"" + shortId(id) + "\": " + e.getMessage());
         }
     }
 
-    /** copy_world{}: starts copying an unloaded world into a new one; gives the job's number (see {@link #job}). */
-    public int copy(String fromText, String toText) {
+    /**
+     * copy_world{}: starts copying an unloaded world into a new one; gives the job's number (see {@link #job}). The
+     * fields come as a wire table: from, to, regions (false: without the terrain, which then generates new), seed.
+     * The copy names its template (the source's template, or the source) in its folder, so it follows that
+     * register_world{ }.
+     */
+    public int copy(Object wire) {
         String what = "copy_world{}";
-        String from = id(what, "from", fromText), to = id(what, "to", toText);
+        Fields a = new Fields(what, wire);
+        String from = fullId(what, "from", a.text("from", null)), to = fullId(what, "to", a.text("to", null));
+        boolean regions = a.bool("regions", true);
+        Long seed = seed(a);
+        a.done();
         // FORMAT: copy_world{} onto itself
         if (from.equals(to)) throw new IllegalArgumentException(what + ": from and to are the same world");
         refuseBusy(what, from);
@@ -310,7 +335,11 @@ public final class Worlds {
         if (loaded(to) || Files.exists(target)) throw new IllegalArgumentException(what + ": there is already a "
                 + "world \"" + shortId(to) + "\" (delete it first)");
 
+        String sourceTemplate = rules.template(from);
+        String template = sourceTemplate.isEmpty() ? from : sourceTemplate;
         Job job = new Job(List.of(from, to));
+        job.copy = to;
+        job.seed = seed;
         busy.addAll(job.ids);
         int number = nextJob++;
         jobs.put(number, job);
@@ -318,7 +347,8 @@ public final class Worlds {
             Path copy = temp.resolve(UUID.randomUUID() + "-copy");
             try {
                 Files.createDirectories(temp);
-                copyTree(source, copy);
+                copyTree(source, copy, regions);
+                WorldRules.writeTemplate(copy, template);
                 Files.createDirectories(target.getParent());
                 move(copy, target);
             } catch (IOException | RuntimeException e) {
@@ -356,7 +386,7 @@ public final class Worlds {
     }
 
     /** A world's full id from a script's text ("Arena_7" -> "minecraft:arena_7"); the folder name rules are checked. */
-    private static String id(String what, String field, String text) {
+    public static String fullId(String what, String field, String text) {
         // FORMAT: a required world name is missing
         if (text == null) throw new IllegalArgumentException(what + ": " + field + " is missing (a world name like \"arena_7\")");
         String t = text.toLowerCase(Locale.ROOT);
@@ -387,11 +417,11 @@ public final class Worlds {
     }
 
     /** "minecraft:arena_7" -> "arena_7" for messages; other namespaces stay. */
-    private static String shortId(String id) {
+    static String shortId(String id) {
         return id.startsWith("minecraft:") ? id.substring("minecraft:".length()) : id;
     }
 
-    private void refuseBusy(String what, String id) {
+    void refuseBusy(String what, String id) {
         // FORMAT: a world a copy or delete is using
         if (busy.contains(id)) throw new IllegalStateException(what + ": \"" + shortId(id) + "\" is being copied "
                 + "right now (try again when copy_world{} is done)");
@@ -411,7 +441,7 @@ public final class Worlds {
     }
 
     /** A biome id that exists ("cherry_grove" -> "minecraft:cherry_grove"); the error names close ones. */
-    private static String biome(String what, String text) {
+    static String biome(String what, String text) {
         var biomes = server().registryAccess().lookupOrThrow(Registries.BIOME);
         Identifier id = identifier(text);
         if (id != null && biomes.containsKey(id)) return id.toString();
@@ -424,7 +454,7 @@ public final class Worlds {
     }
 
     /** layers = { { block = "stone", height = 3 }, ... }, bottom first, as vanilla's flat settings write them. */
-    private static JsonArray layers(String what, List<Object> list) {
+    static JsonArray layers(String what, List<Object> list) {
         JsonArray out = new JsonArray();
         int total = 0, height = server().overworld().getHeight();
         for (int i = 0; i < list.size(); i++) {
@@ -461,7 +491,7 @@ public final class Worlds {
     }
 
     /** Vanilla's classic flat world: bedrock, two dirt, grass. */
-    private static JsonArray defaultFlatLayers() {
+    static JsonArray defaultFlatLayers() {
         JsonArray out = new JsonArray();
         for (String[] layer : new String[][]{{"minecraft:bedrock", "1"}, {"minecraft:dirt", "2"},
                 {"minecraft:grass_block", "1"}}) {
@@ -474,7 +504,7 @@ public final class Worlds {
     }
 
     /** seed = a whole number, or text as in the create world screen (vanilla's own rule); missing: random. */
-    private static Long seed(Fields a) {
+    static Long seed(Fields a) {
         Object raw = a.raw("seed");
         if (raw == null) return null;
         if (raw instanceof String text) {
@@ -509,12 +539,26 @@ public final class Worlds {
         }
     }
 
-    /** Copies a world folder, leaving out Paper's UUID file (so Paper takes the copy as a new world). */
-    private static void copyTree(Path from, Path to) throws IOException {
+    /**
+     * The folders that hold a world's terrain: blocks (region), entities and points of interest (beds, villager jobs).
+     * copy_world{ regions = false } leaves them out, so the copy generates its terrain new. Vanilla's own folder names
+     * (RegionStorageInfo / LevelResource), the only three that hold chunk data.
+     */
+    private static final Set<String> TERRAIN = Set.of("region", "entities", "poi");
+
+    /**
+     * Copies a world folder, leaving out Paper's UUID file (so Paper takes the copy as a new world) and, without
+     * {@code regions}, the terrain folders.
+     */
+    private static void copyTree(Path from, Path to, boolean regions) throws IOException {
         Files.walkFileTree(from, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                Files.createDirectories(to.resolve(from.relativize(dir).toString()));
+                Path relative = from.relativize(dir);
+                if (!regions && relative.getNameCount() == 1 && TERRAIN.contains(relative.toString())) {
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                Files.createDirectories(to.resolve(relative.toString()));
                 return FileVisitResult.CONTINUE;
             }
 

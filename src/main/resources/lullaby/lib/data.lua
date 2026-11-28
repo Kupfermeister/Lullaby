@@ -399,7 +399,8 @@ WORLD_META.__index = function(w, key)
 		return id:sub(1, 10) == "minecraft:" and id:sub(11) or id
 	end
 	if key == "loaded" then return J.world_id(tostring(w)) ~= nil end
-	I.no_field("world", key, "id, name, loaded, data, string", 2)
+	if key == "marks" or key == "template" then return I.world_rule_field(w, key) end -- worlds.lua
+	I.no_field("world", key, "id, name, loaded, data, marks, template, string", 2)
 end
 WORLD_META.__newindex = function(w, key, value)
 	-- FORMAT: changing a world field other than data

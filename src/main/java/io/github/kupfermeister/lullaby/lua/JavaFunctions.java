@@ -116,6 +116,7 @@ final class JavaFunctions {
         CommandFunctions.fill(lua, engine, slots);
         DataFunctions.fill(lua, engine, slots);
         WorldFunctions.fill(lua, engine, slots);
+        InventoryFunctions.fill(lua, engine, slots);
     }
 
     /**

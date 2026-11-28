@@ -537,10 +537,27 @@ public final class Entities {
     public static boolean teleport(Object wire, IntFunction<Object> slots) {
         Fields a = new Fields("teleport{}", wire);
         Object slotValue = named(a, slots);
-        Place to = place(a, "teleport{}", slots);
-        a.done();
-        Entity e = entity(slotValue);
-        if (e == null) return false;
+        Place to;
+        Entity e;
+        if (a.has("world")) {
+            // teleport{ world = } without a location: the forced spawn, the last location there, or the world's spawn
+            // FORMAT: teleport{} with both world and location
+            if (a.has("location")) throw new IllegalArgumentException("teleport{}: give location or world, not both");
+            @SuppressWarnings("unchecked")
+            ServerLevel level = server().getLevel((ResourceKey<Level>) slots.apply(((Number) a.raw("world")).intValue()));
+            // FORMAT: teleport{} world that isn't loaded
+            if (level == null) throw new IllegalArgumentException("teleport{}: world isn't loaded");
+            a.done();
+            e = entity(slotValue);
+            if (e == null) return false;
+            org.bukkit.Location l = WorldRules.instance.arrival(level, e);
+            to = new Place(level, l.getX(), l.getY(), l.getZ(), l.getYaw(), l.getPitch());
+        } else {
+            to = place(a, "teleport{}", slots);
+            a.done();
+            e = entity(slotValue);
+            if (e == null) return false;
+        }
         if (slotValue instanceof ClientEntities.Fake fake) return ClientEntities.teleport(fake, to);
         return teleport(e, to);
     }

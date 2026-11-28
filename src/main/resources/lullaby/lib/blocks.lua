@@ -72,6 +72,8 @@ field: id | text | The full id: "minecraft:arena_7".
 field: string | text | The text form: the full id, the same as id. world(w.string) gives it again (while loaded).
 field: name | text | The name create_world{ } and load_world{ } take: "arena_7" (the id without "minecraft:"; another namespace stays: "myserver:arena_7").
 field: loaded | boolean | Whether the world is loaded right now. Worlds from worlds( ) can be unloaded; id, name and loaded work then too.
+field: marks | table · nil | The marks of its register_world{ } (a copy: its template's), a fresh copy each read; nil if it has no register_world{ }. Works for unloaded worlds too.
+field: template | world · nil | For a copy made by copy_world{ }: the world it follows (the first one in a chain of copies). nil if it isn't a copy. Works for unloaded worlds too.
 field: data | table | Saved data of this world, a table that stays like server.data (it takes the same values, see server). It is saved when this world saves (autosave, /save-all, server stop) and before /lullaby reload, into the world's own folder, so it travels with the world: copy_world{ } copies it, delete_world{ } deletes it. Only while the world is loaded. world.data = { } starts over.
 set: data | world.data = { } (a new table; only while loaded)
 note: world.data lives in the world's folder as data/lullaby.snbt (world/dimensions/minecraft/<name>/data/lullaby.snbt), readable SNBT you may edit: as with server.data, a change by hand wins and loads at the next /lullaby reload. When the world unloads (unload_world{ }, delete_world{ }, another plugin), its table is emptied and locked: using it is a red error, load the world and read world.data again. unload_world{ save = false } doesn't save it, like the world itself. /lullaby data world <world> [path] shows it.
@@ -282,7 +284,7 @@ local WRITABLE, BLOCK_FIELD = {}, {}
 for name in writable_text:gmatch("[^\n]+") do WRITABLE[#WRITABLE + 1] = name; BLOCK_FIELD[name] = true end
 for name in readonly_text:gmatch("[^\n]+") do BLOCK_FIELD[name] = true end
 I.BLOCK_FIELD = BLOCK_FIELD -- block_state reads these (STATE above)
-local REGISTER_BLOCK_TAKES = I.takes(0, "id", "carrier", "appearance", "world", "particles", "break_sound", "hit_sound", "tags", "entity", unpack(WRITABLE))
+local REGISTER_BLOCK_TAKES = I.takes(0, "id", "carrier", "appearance", "particles", "break_sound", "hit_sound", "tags", "entity", unpack(WRITABLE))
 
 -- A block state given as text or block_state -> vanilla's text ("" when not given).
 local function state_text(v, key)
@@ -320,11 +322,11 @@ arg: replaceable? | boolean | Placing a block into it replaces it (like grass or
 arg: ignited_by_lava? | boolean | Lava sets it on fire.
 arg: note_instrument? | text | The sound of a note block on it ("harp", "bass", "bell", ...).
 arg: map_color? | number | Its color on maps: vanilla's map color id, 0 to 63.
-arg: world? | text · world | Only with id and hardness: the block's (or group's) hardness in this world only, like a lobby where nothing breaks (hardness = -1). A loaded world's name or id. Needs custom_hardness = true in the config: the server then does all mining, so only it must know the hardness (the games are told they can't mine). Other fields can't be per world: the games use them too.
 arg: entity? | blueprint · list | Entities every player who gets the block sees at it (only in their game, never real entities), shown with the block and gone with it. One blueprint: one entity at the block's center. A list: several, each a blueprint or { blueprint = , offset = vec3(...), name = text } (offset: blocks from the center, x east, y up, z south; name: to change it later with modify_entity{ entity = block.parts.<name>, ... }, different for each entity of the block). Offsets and the entities' turn follow the block: offsets are given as the block faces north (blocks with a facing property; up and down tip them so the north side points that way) or stands at rotation 0 (signs, banners, heads); other blocks keep them as given. A display's own transformation turns with it.
 returns: nothing
 note: Works only while scripts load (at the top of a file). Minecraft only takes new blocks at server start: a new block (or another carrier) is written into plugins/lullaby/blocks.txt and exists from the next start on (a yellow warning says so); the fields apply at once on every load. A block no script declares anymore stays as it was, so placed ones are kept; delete its line in blocks.txt and restart to remove it. A vanilla block no script changes anymore is vanilla again.
 note: Players' games work out mining speed from the block they are shown. With custom_hardness on in the config (true), every game is told it can't mine and the server mines every block as vanilla does, so a block mines at its real speed and a lagging player breaks late, never wrongly. With it off (the default), a block that would mine at another speed is a red error and its fields aren't used. A player's own step, fall and place sounds are made by their own game from the block it shows (vanilla sends them only to the others, so nothing is heard twice).
+note: A hardness in one world only (a lobby where nothing breaks) goes into register_world{ blocks = }.
 note: Groups ("*", then "#tag" in file order) apply first, then single blocks: a field given for "stone" wins over the same field from "#base_stone_overworld" or "*". A tag means the tag as the data packs give it, before any tags field of Lullaby changes it. With custom_hardness off, blocks of a group that would then mine at another speed than the game thinks get none of the group's fields (one red error says how many). An entity on "*" or a big tag is shown at every such block in every chunk: heavy.
 example:
   register_block{
@@ -344,9 +346,6 @@ example:
 
   -- diamond ore drops emeralds (fortune still works: it is emerald ore's own loot table)
   register_block{ id = "diamond_ore", loot = "minecraft:blocks/emerald_ore" }
-
-  -- nothing breaks in the lobby (needs custom_hardness = true)
-  register_block{ id = "*", world = "lobby", hardness = -1 }
 
   register_block{
     id = "oak_planks",
@@ -401,7 +400,6 @@ function lib.register_block(a)
 		if key ~= "id" and key ~= "carrier" and key ~= "appearance" then fields[key] = value; any = true end
 	end
 	if a.particles ~= nil and a.particles ~= false then fields.particles = state_text(a.particles, "particles") end
-	if kind_of[a.world] == "world" then fields.world = tostring(a.world) end -- a world object: its id
 	if a.entity ~= nil then
 		-- Java gets a list of { blueprint = its fields, offset = vec3 or nil, name = text or nil } (Java checks them).
 		local list, need = {}, "a blueprint, or a list of blueprints and { blueprint = , offset = vec3(...) }"

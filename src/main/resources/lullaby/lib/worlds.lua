@@ -4,7 +4,8 @@
 --   create_world{ id, generator, biome, layers, seed, structures }   makes and loads a new world -> world
 --   load_world{ id }                                -> world (already loaded: the same world)
 --   unload_world{ world, move_to, save }            players in it go to move_to (default: the main world's spawn)
---   copy_world{ from, to }                          waits until the copy is done (a worker thread copies)
+--   register_world{ id, ... }                       while loading: a world's generator, rules, group, marks, entering
+--   copy_world{ from, to, regions, seed }           waits until the copy is done (a worker thread copies)
 --   delete_world{ id, move_to }                     unloads it first if loaded; kept in temp until the next start
 -- Names are ids like world( ) takes: "arena_7" means "minecraft:arena_7"; a world object works too. Every value is
 -- checked in Java; Lua only turns world objects into their id and location objects into numbers.
@@ -101,6 +102,195 @@ function lib.create_world(a)
 	return I.world_by_id(J.world_create(I.wire(a)))
 end
 
+-- ---------------------------------------------------------------------------------------------------------------
+-- register_world{ } (Java side: nms/WorldRules.java). Java keeps the generator, gamerules, game mode, inventory group
+-- and forced spawn; Lua keeps marks and the entering and leaving functions. Copies follow their template's.
+-- ---------------------------------------------------------------------------------------------------------------
+
+local debug_getinfo = debug.getinfo -- private copy: the sandbox removes debug from scripts' reach
+local meta_of = I.debug_getmetatable
+local REGISTER_TAKES = I.takes(0, "id", "generator", "dimension", "biome", "layers", "seed", "structures", "load",
+	"game_mode", "inventory", "gamerules", "forced_spawn", "marks", "blocks", "entering", "leaving")
+local declared = {}   -- this load: what Java gets, one table per register_world{ }
+local own = {}        -- this load: full id -> { marks = , entering = , leaving = }
+local registered = {} -- after loading: the same (the load's own table, swapped in whole)
+
+-- A plain table copied deep; values (vec3, item_stack, ...) and functions stay as they are.
+local function deep_copy(t)
+	local out = {}
+	for k, v in next, t do
+		if type(v) == "table" and meta_of(v) == nil then v = deep_copy(v) end
+		out[k] = v
+	end
+	return out
+end
+
+-- forced_spawn: false/nil -> false; a vec3, a location or { pos = vec3, rot = yaw_pitch } -> { x, y, z, yaw, pitch }.
+local function spawn_of(v)
+	if v == nil or v == false then return false end
+	local kind = I.type_name(v)
+	if kind == "vec3" then return { v[1], v[2], v[3], 0, 0 } end
+	if kind == "location" then
+		local pos, rot = v[2], v[3]
+		return { pos[1], pos[2], pos[3], rot[1], rot[2] }
+	end
+	if type(v) == "table" and meta_of(v) == nil and I.type_name(v.pos) == "vec3" then
+		local rot = v.rot
+		-- FORMAT: forced_spawn rot of the wrong kind
+		if rot ~= nil and I.type_name(rot) ~= "yaw_pitch" then
+			error("register_world{}: forced_spawn.rot must be a yaw_pitch, got " .. I.type_name(rot), 3)
+		end
+		return { v.pos[1], v.pos[2], v.pos[3], rot and rot[1] or 0, rot and rot[2] or 0 }
+	end
+	-- FORMAT: forced_spawn of the wrong kind
+	error("register_world{}: forced_spawn must be false, a vec3, a location or { pos = vec3, rot = yaw_pitch }, got "
+		.. I.type_name(v), 3)
+end
+
+--[[doc
+name: register_world{ }
+kind: doing
+group: Worlds
+words: world settings rules arena lobby minigame gamerule game mode gamemode adventure creative inventory group kit separate spawn forced dimension datapack generator template instance marks points entering leaving join enter
+syntax: register_world{ id = text, generator = text, dimension = text, seed = number | text, load = boolean, game_mode = text, inventory = text, gamerules = { ... }, forced_spawn = false | vec3 | location, marks = { ... }, blocks = { ... }, entering = function, leaving = function, ... }
+lead: Declares a world and how it works: it is made if it doesn't exist, loaded (unless load = false) and gets its settings at every load of the scripts. Players get the world's game mode and the inventory of its group whenever they get into it. Every field except id is optional.
+arg: id | text · world | The world's name ("arena", "minecraft:overworld"). The main world works too, for everything except the generator fields.
+arg: generator? | text | "void", "flat", "normal", "large_biomes", "amplified" or "dimension" (the generator of the dimension below, for example a datapack's own terrain). Used for new terrain: chunks made before stay as they are. Default for a new world: "normal"; an existing world keeps its own unless you give one.
+arg: dimension? | text | The dimension the world is like: sky, light, height, beds, ceiling. "overworld" (the default for a new world), "the_nether", "the_end", or a datapack's ("mypack:skylands", from data/mypack/dimension/skylands.json). With generator = "dimension" its terrain too.
+arg: biome? | text | Only with generator "void" or "flat": the biome everywhere. With another generator it is ignored (yellow warning).
+arg: layers? | list of table | Only with generator "flat": the layers from the bottom up, as in create_world{ }. With another generator they are ignored (yellow warning).
+arg: seed? | number · text | The seed for new terrain. Default for a new world: random; an existing world keeps its own.
+arg: structures? | boolean | Villages, trial chambers and so on, in new terrain.
+arg: load? | boolean | Default true: loaded at every start and reload. false for templates you only copy (copy_world{ } needs them unloaded).
+arg: game_mode? | text | "survival" (the default), "creative", "adventure" or "spectator": set whenever a player gets into the world (teleport, portal, respawn, join).
+arg: inventory? | text | The inventory group, default "default". Worlds with the same group share the players' inventory; getting into a world of another group swaps it: inventory, armor, offhand, ender chest, xp, health, food, effects and the respawn point (a bed set in an arena belongs to the arena's group).
+arg: gamerules? | table | Gamerules by the game's own names, { keep_inventory = true, fall_damage = false }, set at every load. Those you don't list stay as the world has them. An unknown name is an error that suggests close ones.
+arg: forced_spawn? | false · vec3 · location · table | Where players arrive when they join, respawn without a bed, come through a portal or are sent with teleport{ world = } (an exact teleport{ location = } still goes where it says). A vec3, a location (its world is not used) or { pos = vec3, rot = yaw_pitch }. false (the default): they come back to where they last were in this world, else the world's spawn.
+arg: marks? | table | Your own fixed values for this world: places, numbers, anything ({ red_base = vec3(40, 64, 0), rounds = 3 }). Read with world.marks.red_base.
+arg: blocks? | table | Block hardness in this world only, { ["*"] = { hardness = -1 } } (a lobby where nothing breaks); keys as register_block{ } takes them ("stone", "#logs", "*"). Needs custom_hardness = true in the config.
+arg: entering? | function | Runs as its own task when a player gets into the world, with event.player, event.world, event.from (the world they came from, nil at join) and event.cause ("teleport", "portal", "respawn", "join", "first_join"). It runs after the inventory swap and the game mode.
+arg: leaving? | function | Runs when a player goes into another world, with event.player, event.world (the one being left), event.to and event.cause. It runs before the inventory swap.
+returns: nothing
+note: Only while scripts load (at the top of a file), like register_block{ }. Copies made by copy_world{ } follow the registration of the world they were copied from (gamerules, game mode, group, forced spawn, marks, blocks, entering and leaving), so one register_world{ } covers arena_1 to arena_50. Unregistered worlds are in group "default" and keep vanilla's game mode, so register the main world too if players come back from an adventure-mode arena. A generator, dimension or seed change on a world that is loaded right now takes effect the next time it loads (the main world's comes from server.properties). Removing a register_world{ } keeps the world and its files; it just has no rules any more.
+example:
+  register_world{
+    id = "arena",
+    generator = "void",
+    biome = "cherry_grove",
+    load = false,
+    game_mode = "adventure",
+    inventory = "arena",
+    gamerules = {
+      keep_inventory = true,
+      fall_damage = false,
+    },
+    forced_spawn = vec3(0.5, 64, 0.5),
+    marks = {
+      red_base = vec3(40, 64, 0),
+      blue_base = vec3(-40, 64, 0),
+    },
+    entering = function(event)
+      message{
+        player = event.player,
+        text = "Welcome to " .. event.world.name,
+      }
+    end,
+  }
+
+  register_world{
+    id = "overworld",
+    game_mode = "survival",
+  }
+expert: Thread | main thread, like every script
+expert: Cost | at load: each world to make or load stands the server still for 0.05–1 s, a normal-terrain world several seconds; a swap of inventory groups 0.1–1 ms per player (guess, not measured)
+expert: Under the hood | nms/WorldRules.java writes vanilla's world_gen_settings.dat (the dimension's type and generator) and loads through Paper's WorldCreator; groups are swapped in nms/PlayerGroups.java inside the player's own vanilla file, so every group saves in the same write (no new way to dupe items)
+expert: Can fail | at load: an unknown field (the error lists the ones it takes), a bad name, the same world twice, an unknown generator, dimension, biome, block, gamerule or game mode, a gamerule value of the wrong kind, generator fields on the main world, the world is being copied right now, used after loading
+expert: Reload | settings and functions change at once; generator changes on loaded worlds wait for their next load
+expert: Time limit | not checked: it does no work in the game while loading
+status: unconfirmed
+]]
+function lib.register_world(a)
+	needs_table(a, "register_world{}", 'register_world{ id = "arena", game_mode = "adventure" }')
+	-- FORMAT: register_world{} after loading
+	if not I.loading then error("register_world{} works only while scripts load (at the top of a file)", 2) end
+	I.only(a, "register_world{}", REGISTER_TAKES, 2)
+	local name = name_of(a.id, "register_world{}", "id")
+	-- FORMAT: register_world{} without an id
+	if name == nil then error("register_world{}: id is missing (a world name like \"arena\")", 2) end
+	local id = J.world_full_id(name, "register_world{}")
+	for _, key in ipairs({ "entering", "leaving" }) do
+		-- FORMAT: entering or leaving that isn't a function
+		if a[key] ~= nil and type(a[key]) ~= "function" then
+			error("register_world{}: " .. key .. " must be a function, got " .. I.type_name(a[key]), 2)
+		end
+	end
+	for _, key in ipairs({ "marks", "blocks", "gamerules" }) do
+		-- FORMAT: marks, blocks or gamerules that isn't a plain table
+		if a[key] ~= nil and (type(a[key]) ~= "table" or meta_of(a[key]) ~= nil) then
+			error("register_world{}: " .. key .. " must be a table { ... }, got " .. I.type_name(a[key]), 2)
+		end
+	end
+	local info = debug_getinfo(2, "Sl")
+	local file, line = info.source:sub(2), tostring(info.currentline)
+	if a.blocks then
+		for block, fields in next, a.blocks do
+			-- FORMAT: a blocks entry of the wrong kind
+			if type(block) ~= "string" or type(fields) ~= "table" or meta_of(fields) ~= nil then
+				error("register_world{}: blocks takes { [\"stone\"] = { hardness = 1 }, ... }, got " .. I.type_name(block)
+					.. " = " .. I.type_name(fields), 2)
+			end
+			local f = deep_copy(fields)
+			f.world = id
+			J.block_decl((block:gsub("[\t\n]", " ")), "", "", file, line, I.wire(f))
+		end
+	end
+	declared[#declared + 1] = {
+		id = id, generator = a.generator, dimension = a.dimension, biome = a.biome, layers = a.layers, seed = a.seed,
+		structures = a.structures, load = a.load, game_mode = a.game_mode, inventory = a.inventory,
+		gamerules = a.gamerules, forced_spawn = spawn_of(a.forced_spawn),
+		has_entering = a.entering ~= nil, has_leaving = a.leaving ~= nil, file = file, line = line,
+	}
+	own[id] = { marks = a.marks and deep_copy(a.marks) or {}, entering = a.entering, leaving = a.leaving }
+end
+
+-- After all scripts loaded (before register_block{ }s apply): Java applies every registration at once.
+function I.worlds_declared()
+	local problems = J.worlds_declare(I.wire(declared))
+	registered, own, declared = own, {}, {}
+	for l in problems:gmatch("[^\n]+") do
+		local kind, file, at, message = l:match("^([^\t]*)\t([^\t]*)\t([^\t]*)\t(.*)$")
+		J.report(kind, file, tonumber(at) or -1, "register_world{}", message)
+	end
+end
+
+-- The registration a world follows (its own or its template's); nil if none.
+local function registration(id)
+	return registered[J.world_rule_id(id)]
+end
+
+-- world.marks and world.template (data.lua's world __index asks here).
+function I.world_rule_field(w, key)
+	local id = tostring(w)
+	if key == "marks" then
+		local r = registration(id)
+		return r and deep_copy(r.marks) or nil
+	end
+	local t = J.world_template(id)
+	return t ~= "" and I.world_by_id(t) or nil
+end
+
+-- Java: a player got into (or is leaving) a world whose registration has that function: it runs as a task.
+function I.world_event(kind, uuid, world, other, cause)
+	local r = registration(world)
+	local f = r and r[kind]
+	if not f then return end
+	local event = { player = I.player_by_uuid(uuid), world = I.world_by_id(world), cause = cause }
+	if kind == "entering" then event.from = other and I.world_by_id(other) or nil
+	else event.to = other and I.world_by_id(other) or nil end
+	-- FORMAT: via line of a register_world{} entering or leaving function
+	I.start_task(f, { event, n = 1 }, "register_world{} " .. kind .. " " .. world)
+end
+
 local LOAD_TAKES = I.takes(0, "id")
 --[[doc
 name: load_world{ }
@@ -161,24 +351,34 @@ function lib.unload_world(a)
 		place(a.move_to, "unload_world{}"))
 end
 
-local COPY_TAKES = I.takes(0, "from", "to")
+local COPY_TAKES = I.takes(0, "from", "to", "regions", "seed")
 --[[doc
 name: copy_world{ }
 kind: doing
 group: Worlds
 words: duplicate clone instance arena map template reset
-syntax: copy_world{ from = text | world, to = text }
-lead: Copies a world into a new one and waits until the copy is done. Everything comes along: blocks, entities, the generator and the world's settings. Load the copy with load_world{ }.
+syntax: copy_world{ from = text | world, to = text, regions = boolean, seed = number | text }
+lead: Copies a world into a new one and waits until the copy is done. Everything comes along: blocks, entities, the generator and the world's settings. Load the copy with load_world{ }. The copy follows the register_world{ } of the world it was copied from (world.template gives that world).
 arg: from | text · world | The world to copy. It must be unloaded (a loaded world may be half saved).
 arg: to | text | The new world's name. It must not exist.
+arg: regions? | boolean | Default true. false leaves the terrain out (blocks, entities, beds and villager jobs): the copy generates new terrain with its generator, everything else (settings, world.data, gamerules) comes along.
+arg: seed? | number · text | Another seed for the copy's new terrain (with regions = false: all of it).
 returns: nothing
 try: /lullaby run copy_world{ from = "try_flat", to = "try_copy" }
 note: Only inside a task (an event handler, a command function or run{ }), because it waits. The server doesn't stand still: another thread copies. Until it is done, both names can't be loaded, copied or deleted. If the server stops or crashes during a copy, the new world isn't there (no half copies).
 example:
   copy_world{ from = "map_castle", to = "arena_7" }
+
+  -- a fresh survival game from the same settings, other terrain
+  copy_world{
+    from = "survival_template",
+    to = "game_3",
+    regions = false,
+    seed = 999,
+  }
 expert: Thread | the files are copied on a worker thread ("Lullaby world files"); the task waits on the main thread
 expert: Cost | no lag; the wait is about 0.1–1 s per 100 MB (guess, not measured)
-expert: Under the hood | the folder is copied into plugins/lullaby/temp and moved into place when complete; Paper's data/paper/metadata.dat (the world's UUID) is left out, or Paper would refuse the copy as a duplicate
+expert: Under the hood | the folder is copied into plugins/lullaby/temp and moved into place when complete; Paper's data/paper/metadata.dat (the world's UUID) is left out, or Paper would refuse the copy as a duplicate; regions = false leaves out the region, entities and poi folders; the template is named in lullaby_template.txt in the copy; a new seed goes into its world_gen_settings.dat
 expert: Can fail | an unknown field (the error lists the ones it takes), outside a task, a bad name, from is loaded or doesn't exist, to exists, from and to are the same, either is being copied right now, the disk (the error says what failed)
 expert: Reload | the waiting task ends; the copy still finishes
 expert: Time limit | checked: it calls into the game; waiting doesn't count
@@ -191,7 +391,8 @@ function lib.copy_world(a)
 	if not I.can_wait() then
 		error("copy_world{} waits until the copy is done, so it only works inside a task (an event handler, a command or run{})", 2)
 	end
-	local job = J.world_copy(name_of(a.from, "copy_world{}", "from"), name_of(a.to, "copy_world{}", "to"))
+	local job = J.world_copy(I.wire({ from = name_of(a.from, "copy_world{}", "from"), to = name_of(a.to, "copy_world{}", "to"),
+		regions = a.regions, seed = a.seed }))
 	local result = J.world_job(job)
 	while result == nil do
 		lib.wait("1t")

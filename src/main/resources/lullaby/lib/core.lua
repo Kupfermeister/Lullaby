@@ -275,7 +275,7 @@ local DEFAULTS = {
 	block_show_sections = 128,
 	lullablend_port = false,
 	lullablend_bind = "0.0.0.0",
-	custom_hardness = true, -- TEST, on for now (nms/BreakSpeed.java)
+	custom_hardness = false, -- nms/BreakSpeed.java
 }
 
 -- Reads config.lua (a Lua file that returns a table) with nothing in reach, fills in defaults for missing keys.

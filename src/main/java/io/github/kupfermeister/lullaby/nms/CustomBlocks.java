@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -155,8 +156,11 @@ public final class CustomBlocks {
      * effect: the state put into vanilla's break event (2001) and block particle packets instead (its particles and
      * sound), or -1: those packets aren't sent (particles = false). noHit: vanilla's hit events (2019, 2020) for
      * this block aren't sent (they carry only a position and face, so they can't be changed, only dropped).
+     * quietBreak: the break event goes out as vanilla's particles-only break event (2014, same block state field).
+     * quietHit: the hit event with sound (2020) goes out as vanilla's particles-only one (2019, same fields).
      */
-    record Maps(int[] look, int[] effect, boolean[] noHit, boolean[] serverMined, Attach[] attach) {
+    record Maps(int[] look, int[] effect, boolean[] noHit, boolean[] quietBreak, boolean[] quietHit, boolean[] serverMined,
+            Attach[] attach) {
         boolean changes(int id) {
             return id >= 0 && id < look.length && look[id] != id;
         }
@@ -167,6 +171,14 @@ public final class CustomBlocks {
 
         boolean noHit(int id) {
             return id >= 0 && id < noHit.length && noHit[id];
+        }
+
+        boolean quietBreak(int id) {
+            return id >= 0 && id < quietBreak.length && quietBreak[id];
+        }
+
+        boolean quietHit(int id) {
+            return id >= 0 && id < quietHit.length && quietHit[id];
         }
 
         Attach attach(int id) {
@@ -185,6 +197,8 @@ public final class CustomBlocks {
     /** Block → its tags when a declaration set them (also again after each data pack reload). */
     private static Map<Block, List<TagKey<Block>>> tags = new IdentityHashMap<>();
     private static Map<Block, Attach> entities = new IdentityHashMap<>();
+    /** Blocks whose break sound (break_sound = false) or hit sound (hit_sound = false) is silent in the games. */
+    private static Set<Block> quietBreaks = Set.of(), quietHits = Set.of();
     private static volatile Maps maps;
     private static Path ledgerFile;
     private static final String NAME = "lullaby_custom_blocks"; // the hook's name in a player's network pipeline
@@ -366,6 +380,7 @@ public final class CustomBlocks {
         Map<Block, Optional<BlockState>> parts = new IdentityHashMap<>();
         Map<Block, List<TagKey<Block>>> newTags = new IdentityHashMap<>();
         Map<Block, Attach> ents = new IdentityHashMap<>();
+        Set<Block> qBreaks = Collections.newSetFromMap(new IdentityHashMap<>()), qHits = Collections.newSetFromMap(new IdentityHashMap<>());
         Set<String> seen = new HashSet<>();
         boolean ledgerChanged = false;
         for (Decl d : decls) {
@@ -427,10 +442,13 @@ public final class CustomBlocks {
                         }
                     }
                     Attach at = f.has("entity") ? attach(f.table("entity"), slots) : null;
+                    boolean breakSound = f.bool("break_sound", true), hitSound = f.bool("hit_sound", true);
                     BlockFields.apply(block, f); // checks every block field before writing any
                     List<String> known = new ArrayList<>(BlockFields.writableNames());
-                    known.addAll(List.of("particles", "tags", "entity"));
+                    known.addAll(List.of("particles", "tags", "entity", "break_sound", "hit_sound"));
                     f.only(known);
+                    if (!breakSound) qBreaks.add(block);
+                    if (!hitSound) qHits.add(block);
                     if (part != null) parts.put(block, part);
                     if (t != null) newTags.put(block, t);
                     if (at != null) ents.put(block, at);
@@ -464,6 +482,8 @@ public final class CustomBlocks {
         particles = parts;
         tags = newTags;
         entities = ents;
+        quietBreaks = qBreaks;
+        quietHits = qHits;
         applyTags();
         buildMaps(customHardness);
         if (changed) resendChunks();
@@ -529,7 +549,7 @@ public final class CustomBlocks {
     private static void buildMaps(boolean customHardness) {
         int size = Block.BLOCK_STATE_REGISTRY.size();
         int[] look = new int[size], effect = new int[size];
-        boolean[] noHit = new boolean[size];
+        boolean[] noHit = new boolean[size], quietBreak = new boolean[size], quietHit = new boolean[size];
         boolean[] mined = new boolean[size];
         Attach[] attach = new Attach[size];
         for (int i = 0; i < size; i++) look[i] = effect[i] = i;
@@ -538,11 +558,14 @@ public final class CustomBlocks {
         blocks.addAll(entities.keySet());
         blocks.addAll(BY_BLOCK.keySet());
         blocks.addAll(BlockFields.changedBlocks());
+        blocks.addAll(quietBreaks);
+        blocks.addAll(quietHits);
         for (Block b : blocks) {
             BlockState shownAs = appearance.get(b);
             Custom c = BY_BLOCK.get(b);
             Optional<BlockState> part = particles.get(b);
             Attach at = entities.get(b);
+            boolean qBreak = quietBreaks.contains(b), qHit = quietHits.contains(b);
             for (BlockState s : b.getStateDefinition().getPossibleStates()) {
                 int id = Block.getId(s);
                 BlockState shown = shownAs != null ? shownAs : s;
@@ -550,11 +573,14 @@ public final class CustomBlocks {
                 BlockState p = part != null ? part.orElse(null) : (c != null ? c.carrier : s);
                 effect[id] = p == null ? -1 : Block.getId(p);
                 noHit[id] = p == null;
-                mined[id] = customHardness && (p != shown || mining(s, shown, null) != null);
+                quietBreak[id] = qBreak;
+                quietHit[id] = qHit;
+                // A quiet break needs the server's break event: the breaker's own game would play the sound itself.
+                mined[id] = customHardness && (p != shown || qBreak || mining(s, shown, null) != null);
                 attach[id] = at;
             }
         }
-        maps = new Maps(look, effect, noHit, mined, attach);
+        maps = new Maps(look, effect, noHit, quietBreak, quietHit, mined, attach);
     }
 
     private static void writeLedger(List<String> problems) {
@@ -762,17 +788,24 @@ public final class CustomBlocks {
                     if (changed[0]) return new ClientboundSectionBlocksUpdatePacket(section[0], out);
                 }
                 // Vanilla's break event (particles and sound of the state in its data): the effect state goes into
-                // that field, or the packet is dropped.
+                // that field, or the packet is dropped. break_sound = false: its type becomes vanilla's particles-only
+                // break event (2014, the same block state field; vanilla's straw bed breaks this way).
                 case ClientboundLevelEventPacket e when e.getType() == 2001 -> {
                     int fx = m.effect(e.getData());
                     if (fx == -1) return null;
-                    if (fx != e.getData()) return new ClientboundLevelEventPacket(2001, e.getPos(), fx, e.isGlobalEvent());
+                    int type = m.quietBreak(e.getData()) ? 2014 : 2001;
+                    if (fx != e.getData() || type != 2001) return new ClientboundLevelEventPacket(type, e.getPos(), fx, e.isGlobalEvent());
                 }
                 // Vanilla's hit events carry only a position and face: the game takes the particles and sound from the
-                // block it shows there. They can't be changed, only dropped.
+                // block it shows there. They can be dropped, and hit_sound = false turns the one with sound (2020)
+                // into vanilla's particles-only one (2019, the same fields).
                 case ClientboundLevelEventPacket e when e.getType() == 2019 || e.getType() == 2020 -> {
                     BlockState real = stateAt(e.getPos());
-                    if (real != null && m.noHit(Block.getId(real))) return null;
+                    if (real != null) {
+                        int id = Block.getId(real);
+                        if (m.noHit(id)) return null;
+                        if (e.getType() == 2020 && m.quietHit(id)) return new ClientboundLevelEventPacket(2019, e.getPos(), e.getData(), e.isGlobalEvent());
+                    }
                 }
                 // Vanilla's block particle packets (landing dust, falling dust, ...): the effect state goes into their
                 // state field, or the packet is dropped.

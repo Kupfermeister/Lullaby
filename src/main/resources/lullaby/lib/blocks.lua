@@ -281,7 +281,7 @@ local WRITABLE, BLOCK_FIELD = {}, {}
 for name in writable_text:gmatch("[^\n]+") do WRITABLE[#WRITABLE + 1] = name; BLOCK_FIELD[name] = true end
 for name in readonly_text:gmatch("[^\n]+") do BLOCK_FIELD[name] = true end
 I.BLOCK_FIELD = BLOCK_FIELD -- block_state reads these (STATE above)
-local REGISTER_BLOCK_TAKES = I.takes(0, "id", "carrier", "appearance", "particles", "tags", "entity", unpack(WRITABLE))
+local REGISTER_BLOCK_TAKES = I.takes(0, "id", "carrier", "appearance", "particles", "break_sound", "hit_sound", "tags", "entity", unpack(WRITABLE))
 
 -- A block state given as text or block_state -> vanilla's text ("" when not given).
 local function state_text(v, key)
@@ -309,8 +309,10 @@ arg: friction? | number | Slipperiness (vanilla 0.6, ice 0.98).
 arg: speed_factor? | number | Walking speed on it (vanilla 1, soul sand 0.4).
 arg: jump_factor? | number | Jump height from it (vanilla 1, honey 0.5).
 arg: light? | number | Light it gives, 0 to 15. Light already in the world updates when blocks near it change.
-arg: sound? | text · false · table | Its sounds on the server: a block id to take that block's ("stone"), false for none, or { break = , step = , place = , hit = , fall = , volume = , pitch = } (sound ids, also a resource pack's; false: that one silent; missing: stone's). The server plays them where vanilla's server plays block sounds (placing heard by others, steps and falls of mobs and other players). Break and hit sounds in the games don't use it: vanilla sends those as events carrying a block state or only a position, and the game takes the sound from that block (see particles).
+arg: sound? | text · false · table | Its sounds on the server: a block id to take that block's ("stone"), false for none, or { break = , step = , place = , hit = , fall = , volume = , pitch = } (sound ids, also a resource pack's; false: that one silent; missing: stone's). The server plays them where vanilla's server plays block sounds (placing heard by others, steps and falls of mobs and other players). Break and hit sounds in the games don't use it: vanilla sends those as events carrying a block state or only a position, and the game takes the sound from that block (see particles; break_sound and hit_sound silence them).
 arg: particles? | text · block_state · false | The block state put into vanilla's break event and block particle packets: the game shows its particles and plays its break sound. Default: the carrier (a vanilla block: itself). false: those packets and the hit events aren't sent (no break or hit particles and sounds). The hit events (particles and hit sound while mining) carry only a position, so the game takes them from the block it is shown: they can't be changed, only dropped.
+arg: break_sound? | boolean | false: breaking it shows the particles in the games but plays no sound (vanilla's particles-only break event is sent instead, the one its straw bed uses). The breaker hears no sound only when the server mines the block (custom_hardness on in the config); with it off, or in creative, the breaker's own game plays the break, others still hear nothing. Default: true.
+arg: hit_sound? | boolean | false: hitting it while mining shows the particles in the games but plays no hit sound (vanilla's particles-only hit event is sent instead), for everyone, the miner too. Default: true.
 arg: loot? | text · false | Its loot table, like "minecraft:blocks/diamond_ore". false: drops nothing.
 arg: push_reaction? | text | What pistons do, by vanilla's names: "push_pull" (moved), "push" (pushed only), "popped" (breaks), "immoveable", "ignore_entity".
 arg: replaceable? | boolean | Placing a block into it replaces it (like grass or snow).

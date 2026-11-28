@@ -57,7 +57,7 @@ return {
   -- only when the player starts hitting a block the server must mine (worse: a block that breaks at once looks broken
   -- for a moment before the server puts it back). The server's own value never changes. false: off; then
   -- register_block{ } refuses an appearance that would mine at another speed than the block itself (red error).
-  custom_hardness = true,
+  custom_hardness = false,
 
   -- Sound mosaicing: /lullaby mosaic play <file> [filters] [-overwrite] rebuilds an audio file (.wav, .mp3, .ogg) in
   -- plugins/lullaby/mosaic out of Minecraft's own sounds and plays it to you. A file is worked out once and kept

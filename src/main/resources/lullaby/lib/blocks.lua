@@ -295,10 +295,10 @@ end
 name: register_block{ }
 kind: doing
 group: Blocks
-words: custom block new block override carrier appearance registry hardness sound loot tool
+words: custom block new block override carrier appearance registry hardness sound loot tool tag all every default group
 syntax: register_block{ id = text, carrier = block state, appearance = block state, hardness = number, sound = ..., break_sound = ..., hit_sound = ..., tags = { ... }, entity = blueprint | { ... }, ... }
 lead: Declares a new block (an id with its own namespace, like "lullaby:ruby_ore") or changes a vanilla block (an id like "stone"). A new block is a real block on the server: /setblock, events, saving and other plugins see it by its id. It copies all settings and tags of its carrier and is saved in the world as the carrier, so removing Lullaby leaves the carrier. Every field below is vanilla's own setting of the block, really used by the server (hardness in mining, friction when walking, loot when it breaks). Players' games are shown its appearance.
-arg: id | text | "namespace:name" for a new block; a vanilla id ("stone") to change that block.
+arg: id | text | "namespace:name" for a new block; a vanilla id ("stone") to change that block; "#tag" ("#stairs", "#minecraft:logs") for every block in that block tag; "*" for every block (air excepted). A group takes every field except carrier and appearance.
 arg: carrier? | text · block_state | New blocks only (needed): the vanilla block it copies and is saved as.
 arg: appearance? | text · block_state | The vanilla block players see. Default: the carrier (a vanilla block: itself).
 arg: hardness? | number | How long it takes to mine, as vanilla counts it (stone 1.5, obsidian 50). 0: breaks at once, -1: never.
@@ -313,7 +313,7 @@ arg: sound? | text · false · table | Its sounds on the server: a block id to t
 arg: particles? | text · block_state · false | The block state put into vanilla's break event and block particle packets: the game shows its particles and plays its break sound. Default: the carrier (a vanilla block: itself). false: those packets and the hit events aren't sent (no break or hit particles and sounds). The hit events (particles and hit sound while mining) carry only a position, so the game takes them from the block it is shown: they can't be changed, only dropped.
 arg: break_sound? | boolean · table | The sound of breaking it in the games. false: none, the particles stay (vanilla's particles-only break event is sent instead, the one its straw bed uses). A table: that sound instead, with sound{ }'s fields sound, source, volume, pitch and seed (no player, pos or entity: it plays at the block for everyone who sees the break), like { sound = "block.glass.break", pitch = 0.8 }; source missing: "block" (the Blocks volume slider, as vanilla's block sounds). true or missing: vanilla's. The breaker gets it only when the server mines the block (custom_hardness on in the config); with it off, or in creative, the breaker's own game plays its normal break sound.
 arg: hit_sound? | boolean · table | The sound of hitting it while mining, for everyone, the miner too. false: none, the particles stay (vanilla's particles-only hit event is sent instead). A table: that sound instead, as for break_sound (vanilla plays the hit sound every 4 ticks, quieter than the break: about volume 0.25 and pitch 0.5 of the block's sound). true or missing: vanilla's.
-arg: loot? | text · false | Its loot table, like "minecraft:blocks/diamond_ore". false: drops nothing.
+arg: loot? | text · false | Its loot table, as the /loot command names them, like "minecraft:blocks/emerald_ore". The table decides everything about the drops (right tool, silk touch, fortune, explosions), as in vanilla. false: drops nothing. Default: vanilla's (a new block: its carrier's).
 arg: push_reaction? | text | What pistons do, by vanilla's names: "push_pull" (moved), "push" (pushed only), "popped" (breaks), "immoveable", "ignore_entity".
 arg: replaceable? | boolean | Placing a block into it replaces it (like grass or snow).
 arg: ignited_by_lava? | boolean | Lava sets it on fire.
@@ -323,6 +323,7 @@ arg: entity? | blueprint · list | Entities every player who gets the block sees
 returns: nothing
 note: Works only while scripts load (at the top of a file). Minecraft only takes new blocks at server start: a new block (or another carrier) is written into plugins/lullaby/blocks.txt and exists from the next start on (a yellow warning says so); the fields apply at once on every load. A block no script declares anymore stays as it was, so placed ones are kept; delete its line in blocks.txt and restart to remove it. A vanilla block no script changes anymore is vanilla again.
 note: Players' games work out mining speed from the block they are shown. With custom_hardness on in the config (true), every game is told it can't mine and the server mines every block as vanilla does, so a block mines at its real speed and a lagging player breaks late, never wrongly. With it off (the default), a block that would mine at another speed is a red error and its fields aren't used. A player's own step, fall and place sounds are made by their own game from the block it shows (vanilla sends them only to the others, so nothing is heard twice).
+note: Groups ("*", then "#tag" in file order) apply first, then single blocks: a field given for "stone" wins over the same field from "#base_stone_overworld" or "*". A tag means the tag as the data packs give it, before any tags field of Lullaby changes it. With custom_hardness off, blocks of a group that would then mine at another speed than the game thinks get none of the group's fields (one red error says how many). An entity on "*" or a big tag is shown at every such block in every chunk: heavy.
 example:
   register_block{
     id = "lullaby:ruby_ore",
@@ -334,6 +335,13 @@ example:
   }
 
   register_block{ id = "leaf_litter", sound = "stone" }
+
+  -- every stair takes 4 to mine; oak stairs 1
+  register_block{ id = "#stairs", hardness = 4 }
+  register_block{ id = "oak_stairs", hardness = 1 }
+
+  -- diamond ore drops emeralds (fortune still works: it is emerald ore's own loot table)
+  register_block{ id = "diamond_ore", loot = "minecraft:blocks/emerald_ore" }
 
   register_block{
     id = "oak_planks",
@@ -380,7 +388,7 @@ function lib.register_block(a)
 	if not I.loading then error("register_block{} works only while scripts load (at the top of a file)", 2) end
 	I.only(a, "register_block{}", REGISTER_BLOCK_TAKES, 2)
 	if type(a.id) ~= "string" then
-		error("register_block{}: id must be text like \"lullaby:ruby_ore\" or \"stone\", got " .. I.type_name(a.id), 2)
+		error("register_block{}: id must be text like \"lullaby:ruby_ore\", \"stone\", \"#stairs\" or \"*\", got " .. I.type_name(a.id), 2)
 	end
 	local fields, any = {}, false
 	for key, value in raw_next, a do

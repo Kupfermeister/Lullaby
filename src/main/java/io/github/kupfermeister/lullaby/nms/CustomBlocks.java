@@ -387,8 +387,16 @@ public final class CustomBlocks {
         Map<Block, Packets.BlockSound> bSounds = new IdentityHashMap<>(), hSounds = new IdentityHashMap<>();
         Set<String> seen = new HashSet<>();
         boolean ledgerChanged = false;
+        // Groups first, so a more exact declaration wins over them: "*" (every block), then "#tag" (file order),
+        // then single blocks. The sort keeps file order inside each kind.
+        decls.sort(java.util.Comparator.comparingInt(d -> d.id.equals("*") ? 0 : d.id.startsWith("#") ? 1 : 2));
         for (Decl d : decls) {
             try {
+                if (d.id.equals("*") || d.id.startsWith("#")) {
+                    if (!seen.add(d.id)) throw new IllegalArgumentException(d.id + " is declared twice");
+                    group(d, customHardness, slots, problems, parts, newTags, ents, bSounds, hSounds);
+                    continue;
+                }
                 Identifier key = Identifier.parse(d.id);
                 String id = key.toString();
                 if (!seen.add(id)) throw new IllegalArgumentException(id + " is declared twice");
@@ -436,20 +444,12 @@ public final class CustomBlocks {
                         part = Boolean.FALSE.equals(v) ? Optional.empty()
                                 : Optional.of(vanillaState(v instanceof String s ? s : String.valueOf(v), "particles"));
                     }
-                    List<TagKey<Block>> t = null;
-                    if (f.has("tags")) {
-                        t = new ArrayList<>();
-                        for (Object o : f.list("tags")) {
-                            Identifier tid = o instanceof String s ? Identifier.tryParse(s.startsWith("#") ? s.substring(1) : s) : null;
-                            if (tid == null) throw f.wrong("tags", "a list of block tag ids like { \"mineable/pickaxe\" }", o);
-                            t.add(TagKey.create(Registries.BLOCK, tid));
-                        }
-                    }
+                    List<TagKey<Block>> t = readTags(f);
                     List<Part> at = f.has("entity") ? parts(f, slots) : null;
                     Packets.BlockSound breakSound = blockSound(f, "break_sound"), hitSound = blockSound(f, "hit_sound");
                     BlockFields.apply(block, f); // checks every block field before writing any
                     List<String> known = new ArrayList<>(BlockFields.writableNames());
-                    known.addAll(List.of("particles", "tags", "entity", "break_sound", "hit_sound"));
+                    known.addAll(OWN_FIELDS);
                     f.only(known);
                     if (breakSound != null) bSounds.put(block, breakSound);
                     if (hitSound != null) hSounds.put(block, hitSound);
@@ -493,6 +493,87 @@ public final class CustomBlocks {
         buildMaps();
         if (changed) resendChunks();
         return String.join("\n", problems);
+    }
+
+    /**
+     * A group declaration: "*" (every block, new ones too) or "#tag" (every block in that block tag as the data packs
+     * give it, before Lullaby's own tags). Its fields go onto each block; later declarations (other groups, then
+     * single blocks) write over the fields they give. No carrier or appearance: those are per block. With
+     * custom_hardness off, blocks that would then mine at another speed than the game thinks get none of the fields,
+     * and one error names how many and the first few.
+     */
+    private static void group(Decl d, boolean customHardness, IntFunction<Object> slots, List<String> problems,
+                              Map<Block, Optional<BlockState>> parts, Map<Block, List<TagKey<Block>>> newTags,
+                              Map<Block, List<Part>> ents, Map<Block, Packets.BlockSound> bSounds, Map<Block, Packets.BlockSound> hSounds) {
+        if (!d.carrier.isEmpty() || !d.appearance.isEmpty()) {
+            throw new IllegalArgumentException(d.id + " is a group of blocks: it takes no carrier or appearance (give those per block)");
+        }
+        List<Block> targets = new ArrayList<>();
+        if (d.id.equals("*")) {
+            for (Block b : BuiltInRegistries.BLOCK) if (!b.defaultBlockState().isAir()) targets.add(b); // air is no block to change
+        } else {
+            Identifier tid = Identifier.tryParse(d.id.substring(1));
+            if (tid == null) throw new IllegalArgumentException(d.id + " is not a block tag id like #minecraft:stairs");
+            TagKey<Block> tag = TagKey.create(Registries.BLOCK, tid);
+            if (BuiltInRegistries.BLOCK.get(tag).isEmpty()) throw new IllegalArgumentException(d.id + " is no block tag (data packs give none by that id)");
+            for (Block b : BuiltInRegistries.BLOCK) if (BlockFields.originalTags(b).contains(tag)) targets.add(b);
+        }
+        if (d.fields == null || targets.isEmpty()) return;
+        Fields f = new Fields("register_block{}", d.fields);
+        Optional<BlockState> part = null;
+        if (f.has("particles")) {
+            Object v = f.raw("particles");
+            part = Boolean.FALSE.equals(v) ? Optional.empty()
+                    : Optional.of(vanillaState(v instanceof String s ? s : String.valueOf(v), "particles"));
+        }
+        List<TagKey<Block>> t = readTags(f);
+        List<Part> at = f.has("entity") ? parts(f, slots) : null;
+        Packets.BlockSound breakSound = blockSound(f, "break_sound"), hitSound = blockSound(f, "hit_sound");
+        List<String> wrong = new ArrayList<>();
+        boolean first = true;
+        for (Block b : targets) {
+            BlockFields.apply(b, f); // checks every block field before writing any (the first block finds every mistake)
+            if (first) {
+                List<String> known = new ArrayList<>(BlockFields.writableNames());
+                known.addAll(OWN_FIELDS);
+                f.only(known);
+                first = false;
+            }
+            if (!customHardness) {
+                Custom c = BY_BLOCK.get(b);
+                BlockState showing = c != null ? appearance.getOrDefault(b, c.carrier) : b.defaultBlockState();
+                if (mining(b.defaultBlockState(), showing, t) != null) {
+                    BlockFields.restore(b);
+                    wrong.add(BuiltInRegistries.BLOCK.getKey(b).toString());
+                    continue;
+                }
+            }
+            if (breakSound != null) bSounds.put(b, breakSound);
+            if (hitSound != null) hSounds.put(b, hitSound);
+            if (part != null) parts.put(b, part);
+            if (t != null) newTags.put(b, t);
+            if (at != null) ents.put(b, at);
+        }
+        if (!wrong.isEmpty()) {
+            problems.add(problem("error", d, d.id + ": " + wrong.size() + " of its " + targets.size() + " blocks would mine at another speed than"
+                    + " the game thinks (" + String.join(", ", wrong.subList(0, Math.min(5, wrong.size()))) + (wrong.size() > 5 ? ", ..." : "")
+                    + "). custom_hardness is off in the config: until it is on, those blocks get none of its fields."));
+        }
+    }
+
+    /** Lullaby's own register_block{ } fields (not vanilla block fields, see BlockFields). */
+    private static final List<String> OWN_FIELDS = List.of("particles", "tags", "entity", "break_sound", "hit_sound");
+
+    /** The tags field: a list of block tag ids ("#" in front or not), or null if not given. */
+    private static List<TagKey<Block>> readTags(Fields f) {
+        if (!f.has("tags")) return null;
+        List<TagKey<Block>> t = new ArrayList<>();
+        for (Object o : f.list("tags")) {
+            Identifier tid = o instanceof String s ? Identifier.tryParse(s.startsWith("#") ? s.substring(1) : s) : null;
+            if (tid == null) throw f.wrong("tags", "a list of block tag ids like { \"mineable/pickaxe\" }", o);
+            t.add(TagKey.create(Registries.BLOCK, tid));
+        }
+        return t;
     }
 
     /**

@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "io.github.kupfermeister"
-version = "0.1.20-SNAPSHOT"
+version = "0.1.21-SNAPSHOT"
 
 val minecraftVersion = providers.gradleProperty("minecraftVersion").get()
 val paperBuild = providers.gradleProperty("paperBuild").get()
@@ -112,6 +112,8 @@ tasks.processResources {
     inputs.properties(props)
     filesMatching("paper-plugin.yml") { expand(props) }
     from(downloadSounds) { into("lullaby") }
+    // lullaby.d.lua (VS Code's name list, from the doc blocks): the plugin writes it into plugins/lullaby at start
+    from(tasks.named("docs")) { include("lullaby.d.lua"); into("editor") }
 }
 
 // One jar with LuaJava inside (no shadow plugin, to keep build dependencies few). Nothing is relocated: each Paper
@@ -186,10 +188,58 @@ tasks.register<JavaExec>("runServer") {
 
 // `gradlew docs`: builds the docs site into build/docs (tools/docs/Docs.java).
 // The GitHub job .github/workflows/docs.yml runs the same program on every push and publishes the site.
-tasks.register<JavaExec>("docs") {
+val docs = tasks.register<JavaExec>("docs") {
     dependsOn(eventList) // the event pages come from events.txt
     classpath = files() // Docs.java is one file: Java runs it straight from the source
     mainClass = "tools/docs/Docs.java"
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
     args = listOf("src/main/resources/lullaby/lib", "build/docs")
+    inputs.dir("src/main/resources/lullaby/lib")
+    inputs.dir("tools/docs")
+    inputs.file(eventsFile)
+    outputs.dir("build/docs")
 }
+
+// `gradlew vscode`: the VS Code extension (tools/vscode: docs links on hover, colored tags in styled strings) as
+// build/libs/lullaby-vscode-<version>.vsix, made without npm: a .vsix is a zip with a manifest next to the
+// extension folder. Its word list (vscode-index.json) comes from the docs build. Runs with every build.
+val vscodeVersion = version.toString().substringBefore("-") // VS Code takes plain x.y.z
+val vscodeManifest = tasks.register("vscodeManifest") {
+    val dir = layout.buildDirectory.dir("vscode")
+    val v = vscodeVersion
+    inputs.property("version", v)
+    outputs.dir(dir)
+    doLast {
+        val out = dir.get().asFile
+        out.mkdirs()
+        out.resolve("extension.vsixmanifest").writeText("""<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
+  <Metadata>
+    <Identity Language="en-US" Id="lullaby" Version="$v" Publisher="kupfermeister"/>
+    <DisplayName>Lullaby</DisplayName>
+    <Description xml:space="preserve">Docs links and styled( ) tag colors for Lullaby scripts</Description>
+    <Properties><Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.80.0"/></Properties>
+  </Metadata>
+  <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
+  <Dependencies/>
+  <Assets><Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/></Assets>
+</PackageManifest>
+""")
+        out.resolve("[Content_Types].xml").writeText("""<?xml version="1.0" encoding="utf-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension=".json" ContentType="application/json"/><Default Extension=".js" ContentType="application/javascript"/><Default Extension=".vsixmanifest" ContentType="text/xml"/><Default Extension=".md" ContentType="text/markdown"/></Types>
+""")
+    }
+}
+val vscode = tasks.register<Zip>("vscode") {
+    dependsOn(docs)
+    val v = vscodeVersion
+    archiveFileName = "lullaby-vscode-$v.vsix"
+    destinationDirectory = layout.buildDirectory.dir("libs")
+    from(vscodeManifest)
+    from("tools/vscode") {
+        into("extension")
+        filesMatching("package.json") { filter { line: String -> line.replace("\"0.0.0\"", "\"$v\"") } }
+    }
+    from("build/docs") { include("vscode-index.json"); into("extension") }
+}
+tasks.build { dependsOn(vscode) }

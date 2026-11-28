@@ -399,18 +399,24 @@ end
 
 -- styled("<b>Hi</b> ", ...): tag text -> text_component. LINEAR: read left to right, each tag only switches a style
 -- on or off (no tree, so <b><u>x</b>y</u> is fine), and every piece of text between tags becomes one part with the
--- styles on at that point. It never errors on the text (jft 2026-11-28: variables are joined in with .. and their
--- tags are read too): a tag it doesn't know, or a < without >, is shown as written; closing what isn't open does
--- nothing; what isn't closed runs to the end of that argument. Each argument starts unstyled: text is read, a
--- text_component or a table is put in as one part, a number as its exact text.
--- Vanilla owns the color names (TextColor, read once here).
+-- styles on at that point. The arguments are ONE text (jft 2026-11-28): text and numbers are joined first, so a tag
+-- may span arguments (styled("<click run ", cmd, ">go</click>")); a text_component argument sits where it is and
+-- takes the styles on there. Variables are read too (the owner's choice). It never fails on the text: a tag it
+-- doesn't know, a value it can't use (a bad item, an unknown entity) or a < without > is shown as written; closing
+-- what isn't open does nothing; what isn't closed runs to the end. Vanilla owns the color names (TextColor, read once).
 local STYLE_COLORS = {}
 for name in string.gmatch(J.text_colors(), "[^\n]+") do STYLE_COLORS[name] = true end
 -- tag -> vanilla's style field (jft 2026-11-28: obfuscated is <x>)
 local STYLE_FLAGS = { b = "bold", i = "italic", u = "underlined", s = "strikethrough", x = "obfuscated" }
 local FLAG_ORDER = { "b", "i", "u", "s", "x" }
+-- Grouped tags (jft 2026-11-28): <group kind value> … </group>. Each kind is one of vanilla's actions and its field.
+local CLICK = { run = { "run_command", "command" }, suggest = { "suggest_command", "command" },
+	url = { "open_url", "url" }, copy = { "copy_to_clipboard", "value" }, page = { "change_page", "page" },
+	dialog = { "show_dialog", "dialog" }, custom = { "custom", "id" } }
+-- Tags whose value may hold > inside quotes or brackets (an item's text, a tooltip with tags).
+local VALUE_TAGS = { click = true, hover = true, insert = true, shadow = true, font = true }
 
--- "#f00" or "#ff0000" -> "#ff0000"; nil for anything else.
+-- "#f00", "#ff0000" -> "#ff0000"; nil for anything else.
 local function hex_color(name)
 	if find(name, "^#%x%x%x$") then
 		local r, g, b = sub(name, 2, 2), sub(name, 3, 3), sub(name, 4, 4)
@@ -420,121 +426,292 @@ local function hex_color(name)
 	return nil
 end
 
--- A font id vanilla takes: "alt", "minecraft:uniform", "mypack:fonts/big" (lowercase, as vanilla's Identifier).
-local function font_id(id)
-	local namespace, path = id:match("^([%l%d_.%-]+):([%l%d_.%-/]+)$")
-	if namespace then return id end
-	if find(id, "^[%l%d_.%-/]+$") then return id end
+-- An id vanilla takes: "alt", "minecraft:uniform", "mypack:fonts/big" (lowercase, as vanilla's Identifier).
+local function valid_id(id)
+	return find(id, "^[%l%d_.%-]+:[%l%d_.%-/]+$") ~= nil or find(id, "^[%l%d_.%-/]+$") ~= nil
+end
+
+-- Text vanilla allows in chat commands (ExtraCodecs.CHAT_STRING): no § and no control characters.
+local function chat_text(s)
+	return not find(s, "[%z\1-\31\127]") and not find(s, "\194\167", 1, true)
+end
+
+-- '...' or "..." around a value: taken off.
+local function unquote(v)
+	local q = sub(v, 1, 1)
+	if (q == "'" or q == '"') and #v >= 2 and sub(v, -1) == q then return sub(v, 2, -2) end
+	return v
+end
+
+-- Where the tag that starts at `open` ends: the first > outside quotes and brackets for value tags (an item's
+-- "[custom_name='a>b']"), else the first >. A quote or bracket left open falls back to the first >.
+local function tag_end(text, open, value_tag)
+	local plain = find(text, ">", open + 1, true)
+	if not value_tag or not plain then return plain end
+	local quote, depth, i, n = nil, 0, open + 1, #text
+	while i <= n do
+		local c = sub(text, i, i)
+		if quote then
+			if c == "\\" then i = i + 1 elseif c == quote then quote = nil end
+		elseif c == "'" or c == '"' then quote = c
+		elseif c == "[" or c == "{" then depth = depth + 1
+		elseif (c == "]" or c == "}") and depth > 0 then depth = depth - 1
+		elseif c == ">" and depth == 0 then return i
+		end
+		i = i + 1
+	end
+	return plain
+end
+
+local read_styled -- (segments) -> list of parts; below
+
+-- What one tag means, as { field, value } to switch on, or nil if styled( ) can't use it (then it shows as written).
+local function tag_value(name, value)
+	if name == "font" then
+		local id = value and value:match("^(.-)%s*$")
+		if id and valid_id(id) then return "font", id end
+	elseif name == "insert" then
+		if value then return "insertion", unquote(value) end
+	elseif name == "shadow" then
+		-- #rrggbb (opaque) or #rrggbbaa as vanilla's ARGB number (a whole number in Java's int range)
+		local hex = value and value:match("^#(%x+)%s*$")
+		if hex and (#hex == 6 or #hex == 8) then
+			local rgb, alpha = tonumber(sub(hex, 1, 6), 16), #hex == 8 and tonumber(sub(hex, 7, 8), 16) or 255
+			local argb = alpha * 16777216 + rgb
+			return "shadow_color", argb >= 2147483648 and argb - 4294967296 or argb
+		end
+	elseif name == "click" then
+		local kind, rest = (value or ""):match("^(%S+)%s*(.-)$")
+		local action = kind and CLICK[kind]
+		if not action or rest == "" then return nil end
+		rest = unquote(rest)
+		local event = { action = action[1] }
+		if kind == "page" then
+			local page = tonumber((rest:match("^(.-)%s*$")))
+			if not page or page < 1 or page ~= math.floor(page) or page > 2147483647 then return nil end
+			event.page = page
+		elseif kind == "url" then
+			rest = rest:match("^(.-)%s*$")
+			if not find(rest, "^[Hh][Tt][Tt][Pp][Ss]?://[^%s]+$") then return nil end
+			event.url = rest
+		elseif kind == "dialog" or kind == "custom" then
+			rest = rest:match("^(.-)%s*$")
+			if not valid_id(rest) then return nil end
+			event[action[2]] = rest
+		else
+			if (kind == "run" or kind == "suggest") and not chat_text(rest) then return nil end
+			event[action[2]] = rest
+		end
+		return "click_event", event
+	elseif name == "hover" then
+		local kind, rest = (value or ""):match("^(%S+)%s*(.-)$")
+		if not kind or rest == "" then return nil end
+		rest = unquote(rest:match("^(.-)%s*$"))
+		if kind == "text" then
+			local parts = read_styled({ rest })
+			return "hover_event", { action = "show_text", value = #parts == 1 and parts[1] or { text = "", extra = parts } }
+		elseif kind == "item" then
+			local ok, it = pcall(lib.item_stack, rest)
+			if ok and it then return "hover_event", { action = "show_item", item = it } end
+		elseif kind == "entity" then
+			local found, e = pcall(lib.entity, rest)
+			if not found then e = nil end
+			if not e then
+				local ok, p = pcall(lib.player, rest)
+				e = ok and p or nil
+			end
+			if e and e.uuid then
+				local info = { action = "show_entity", id = e.type or "minecraft:player", uuid = e.uuid }
+				local shown = I.kind_of[e] == "player" and e.name or e.custom_name
+				if shown then info.name = shown end
+				return "hover_event", info
+			end
+		end
+	end
 	return nil
 end
 
--- Reads one text into parts (appended to `parts`). Returns nothing.
-local function read_styled(text, parts)
-	local colors, fonts, on = {}, {}, {}
+-- The styles switched on, kept as a stack per field (closing goes back to what came before).
+local STACKED = { "color", "font", "click_event", "hover_event", "insertion", "shadow_color" }
+local CLOSES = { font = "font", insert = "insertion", shadow = "shadow_color", click = "click_event", hover = "hover_event" }
+
+-- Reads segments (texts, already joined where they touched, and text_component tables) into parts.
+read_styled = function(segments)
+	local parts, stacks, on = {}, {}, {}
+	for i = 1, #STACKED do stacks[STACKED[i]] = {} end
+	local function style(part)
+		for i = 1, #STACKED do
+			local s = stacks[STACKED[i]]
+			if s[#s] ~= nil then part[STACKED[i]] = s[#s] end
+		end
+		for i = 1, #FLAG_ORDER do
+			if on[FLAG_ORDER[i]] then part[STYLE_FLAGS[FLAG_ORDER[i]]] = true end
+		end
+		return part
+	end
 	local pending, n = {}, 0
 	local function flush()
 		if n == 0 then return end
-		local part = { text = table.concat(pending, "", 1, n) }
+		parts[#parts + 1] = style({ text = table.concat(pending, "", 1, n) })
 		n = 0
-		if colors[#colors] then part.color = colors[#colors] end
-		for i = 1, #FLAG_ORDER do
-			local tag = FLAG_ORDER[i]
-			if on[tag] then part[STYLE_FLAGS[tag]] = true end
-		end
-		if fonts[#fonts] then part.font = fonts[#fonts] end
-		parts[#parts + 1] = part
 	end
 	local function add(piece)
 		if piece ~= "" then n = n + 1; pending[n] = piece end
 	end
-	-- Applies one tag (the text between < and >); false if it is no tag styled( ) knows.
+	-- One tag (the text between < and >); false if styled( ) can't use it.
 	local function apply(tag)
 		local closing = sub(tag, 1, 1) == "/"
-		local name = closing and sub(tag, 2) or tag
-		if STYLE_FLAGS[name] then
-			flush(); on[name] = not closing or nil
-			return true
-		end
-		if STYLE_COLORS[name] or hex_color(name) then
+		local name, value = (closing and sub(tag, 2) or tag):match("^(%S+)%s*(.-)$") -- spaces at the end stay: "<click suggest /msg >"
+		if not name then return false end
+		if value == "" then value = nil end
+		if closing then
+			if value then return false end
+			local field = CLOSES[name] or ((STYLE_COLORS[name] or hex_color(name)) and "color")
+			if STYLE_FLAGS[name] then flush(); on[name] = nil return true end
+			if not field then return false end
 			flush()
-			if closing then colors[#colors] = nil else colors[#colors + 1] = hex_color(name) or name end
+			local s = stacks[field]
+			s[#s] = nil
 			return true
 		end
-		if closing and name == "font" then
-			flush(); fonts[#fonts] = nil
-			return true
-		end
-		if not closing then
+		if not value then
+			if STYLE_FLAGS[name] then flush(); on[name] = true return true end
+			local color = STYLE_COLORS[name] and name or hex_color(name)
+			if color then flush(); local s = stacks.color; s[#s + 1] = color return true end
 			if name == "r" then
-				flush(); colors, fonts, on = {}, {}, {}
+				flush(); on = {}
+				for i = 1, #STACKED do stacks[STACKED[i]] = {} end
 				return true
 			end
-			local id = name:match("^font%s+(%S+)$")
-			if id and font_id(id) then
-				flush(); fonts[#fonts + 1] = id
-				return true
-			end
+			return false
 		end
-		return false
+		local field, v = tag_value(name, value)
+		if not field then return false end
+		flush()
+		local s = stacks[field]
+		s[#s + 1] = v
+		return true
 	end
-	local at = 1
-	while true do
-		local open = find(text, "<", at, true)
-		if not open then add(sub(text, at)) break end
-		add(sub(text, at, open - 1))
-		local close = find(text, ">", open + 1, true)
-		if not close then add(sub(text, open)) break end
-		if apply(sub(text, open + 1, close - 1)) then
-			at = close + 1
+	for k = 1, #segments do
+		local text = segments[k]
+		if type(text) == "table" then
+			flush()
+			-- a text_component argument: inside the styles on here (a part's children take its style)
+			local wrapped = style({ text = "" })
+			if raw_next(wrapped, raw_next(wrapped)) == nil and raw_next(wrapped) == "text" then
+				parts[#parts + 1] = text
+			else
+				wrapped.extra = { text }
+				parts[#parts + 1] = wrapped
+			end
 		else
-			add("<") -- not a tag: the < is text, and reading goes on right after it (so "<<b>" is "<" then bold)
-			at = open + 1
+			local at = 1
+			while true do
+				local open = find(text, "<", at, true)
+				if not open then add(sub(text, at)) break end
+				add(sub(text, at, open - 1))
+				local word = text:match("^/?([%w_#]+)", open + 1)
+				local close = tag_end(text, open, word and VALUE_TAGS[word])
+				if not close then add(sub(text, open)) break end
+				if apply(sub(text, open + 1, close - 1)) then
+					at = close + 1
+				else
+					add("<") -- not a tag: the < is text, reading goes on right after it ("<<b>" is "<" then bold)
+					at = open + 1
+				end
+			end
 		end
 	end
 	flush()
+	return parts
+end
+
+-- Parts as vanilla's codec checks them. A part made from tags that vanilla still refuses (a dialog id that doesn't
+-- exist, ...) becomes its plain text with its colors and styles, so the tags never fail; a text_component argument is
+-- never changed (it was checked when it was made; a plain table that is wrong is the script's error).
+local EVENTS = { "click_event", "hover_event", "insertion", "shadow_color" }
+local function checked(parts, made)
+	local ok, bytes, items = pcall(J.component_from_table, I.wire({ text = "", extra = parts }))
+	if ok then return new_component(bytes, items) end
+	for i = 1, #parts do
+		if made[parts[i]] and not pcall(J.component_from_table, I.wire(parts[i])) then
+			for e = 1, #EVENTS do parts[i][EVENTS[e]] = nil end
+		end
+	end
+	return new_component(J.component_from_table(I.wire({ text = "", extra = parts })))
 end
 
 --[[doc
 name: styled( )
 kind: reading
 group: Text
-words: format color colour bold italic underline tags markup chat hex font obfuscated
+words: format formatting color colour bold italic underline strikethrough obfuscated magic tags markup chat hex font hover tooltip click command url link copy insert shadow item entity
 syntax: styled( text, ... ) → text_component
-lead: Colored text written with tags, read from left to right: styled("<gold>Shop</gold> <b>open</b>"). Each tag switches a style on, its </tag> switches it off again, and tags may overlap (<b>bold <u>both</b> underlined</u>). Variables join in with ..: styled("<red>Hi " .. player.name), and their tags are read too. Several arguments are several parts, and each starts unstyled: styled("<red>Error: ", details) where details is text, a text_component or a number. The result is a normal text_component (so .string, message{ } and custom_name work as with any).
-arg: text | text · text_component · number | Text with tags; a text_component or a table goes in as it is (text_component("<b>") shows those letters), a number as its exact text.
+lead: Colored text written with tags: styled("<gold>Shop</gold> is <b>open</b>"). A tag switches a style on, its closing tag switches it off. Variables join in with .. or as more arguments: all arguments are one text, so a tag may even span them: styled("<click run ", command, ">do it</click>"). The result is a normal text_component, usable wherever text goes (message{ }, custom_name, display text).
+arg: ... | text · number · text_component | The text with tags. Several arguments are joined into one text; a number is written exactly; a text_component (or a table) is put in where it stands and takes the styles that are on there.
 returns: text_component
-note: Tags: a color by one of vanilla's 16 names, <red> … </red> (gold, dark_blue, light_purple, ... as in /tellraw), or hex, <#f00> or <#ff0000>; closing a color goes back to the color before it. <b> bold, <i> italic, <u> underlined, <s> strikethrough, <x> obfuscated (the scrambling letters), each with its </b> … . <font alt> … </font> uses another font (an id, like vanilla: alt, uniform, illageralt, or a resource pack's own). <r> switches everything off.
-note: It never fails on the text: a tag it doesn't know (<bold>, <3) or a < without > shows as written, closing a tag that isn't on does nothing, and a tag left on runs to the end of that argument. So a typo shows up in the chat instead of stopping the script.
+text:
+  ## Reading order
+  The text is read from left to right. Each tag only switches one thing on or off, so tags may overlap: `<b>bold <u>both</b> underlined</u> plain`. The text between two tags gets everything that is on at that point.
+  ## Colors and styles
+  - `<red>` … `</red>`: one of vanilla's 16 color names, as in /tellraw (`gold`, `dark_blue`, `light_purple`, ...). Hex: `<#f00>` or `<#ff0000>`. A new color covers the old one; closing it brings the old one back.
+  - `<b>` bold, `<i>` italic, `<u>` underlined, `<s>` strikethrough, `<x>` obfuscated (the scrambling letters); each ends with `</b>`, `</i>`, ...
+  - `<font alt>` … `</font>`: another font by its id (`alt`, `uniform`, `illageralt`, or a resource pack's own like `mypack:big`).
+  - `<shadow #rrggbb>` or `<shadow #rrggbbaa>` … `</shadow>`: the text's shadow color (aa is how solid it is, `00` none).
+  - `<r>`: everything off at once, also hover, click and insert.
+  ## Hover: `<hover kind value>` … `</hover>`
+  - `<hover text 'Tooltip with <red>tags'>` … : a tooltip, itself read with tags. Put it in quotes when it holds `>`.
+  - `<hover item diamond_sword[damage=5]>` … : the item's tooltip, as in the inventory. Takes the item's text, so `"<hover item " .. it.string .. ">"` shows any item_stack.
+  - `<hover entity uuid>` … : an entity's or player's tooltip (name, type, UUID): `"<hover entity " .. e.string .. ">"`.
+  ## Click: `<click kind value>` … `</click>`
+  - `run /spawn`: runs the command as the player who clicks (with their permissions).
+  - `suggest /msg Steve `: puts the text into their chat line.
+  - `url https://example.com`: asks to open the link (http and https only).
+  - `copy text`: copies the text.
+  - `page 3`: turns a book to that page.
+  - `dialog id`: opens a dialog of the server (a datapack's).
+  - `custom id`: sends a custom click to the server (vanilla's custom action, without payload).
+  ## Insert: `<insert text>` … `</insert>`
+  Shift-click puts the text into the clicker's chat line.
+  ## Never an error
+  A tag styled( ) doesn't know (`<bold>`, `<3`) or can't use (an item that doesn't exist, an entity that isn't there, a url without http) shows as written, so a typo shows up in the chat instead of stopping the script. A value only the game can check (a dialog id that doesn't exist): the text stays, without its click or hover. A `<` without `>` is text; closing a tag that isn't on does nothing; a tag left on runs to the end. To show a real tag as letters, give it as its own text_component: `styled("type ", text_component("<b>"), " for bold")`.
 example:
   message{ player = me, text = styled("<gold><b>Shop</b></gold> <gray>open until <#5f5>8 pm") }
-  local name = styled("<red>Boss ", "<x>??</x>")
-try: /lullaby run message{ player = me, text = styled("<gold>Hello <b>" .. me.name .. "</b></gold>, <#7cf>welcome<r> back!") }
+  message{ player = me, text = styled("<click run /spawn><hover text 'Back to <green>spawn'><u>Click here</u></hover></click>") }
+  message{ player = me, text = styled("You found <hover item ", it.string, "><aqua>", it.id, "</aqua></hover>!") }
+try: /lullaby run message{ player = me, text = styled("<gold>Hello <b>", me.name, "</b></gold>, <click suggest /lullaby run ><hover text '<green>Click me'><u>try a command</u></hover></click>") }
 expert: Thread | main thread, like every script
-expert: Cost | reading the tags is plain Lua, 1–2 µs per tag; then one call to vanilla's component codec, 10–100 µs (guess, not measured)
+expert: Cost | reading the tags is plain Lua, 1–2 µs per tag; then one call to vanilla's component codec, 10–100 µs; a hover item or entity costs what item_stack( ) or entity( ) costs (guess, not measured)
 expert: Under the hood | plain Lua turns the tags into vanilla's codec shape ({ text = "", extra = { { text = "Shop", color = "gold", bold = true }, ... } }), which vanilla's component codec checks
-expert: Can fail | an argument that isn't text, a text_component, a table or a number; a table part vanilla's codec refuses. Never because of the tags
+expert: Can fail | an argument that isn't text, a number or a text_component (or table); a table argument vanilla's codec refuses. Never because of the tags
 expert: Reload | the result is a plain table: it goes with the Lua state
 expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
 status: unconfirmed
 ]]
 function lib.styled(...)
-	local parts = {}
+	local segments, text, n = {}, {}, 0
 	for i = 1, select("#", ...) do
 		local x = (select(i, ...))
 		local t = type(x)
 		if t == "string" then
-			read_styled(x, parts)
+			n = n + 1; text[n] = x
 		elseif t == "number" or I.is_int64(x) then
-			parts[#parts + 1] = { text = I.to_text(x) }
+			n = n + 1; text[n] = I.to_text(x)
 		elseif t == "table" and (meta_of(x) == nil or meta_of(x) == COMPONENT) then
-			parts[#parts + 1] = x
+			if n > 0 then segments[#segments + 1] = table.concat(text, "", 1, n); n = 0 end
+			segments[#segments + 1] = x
 		else
 			-- FORMAT: wrong argument for styled()
-			error("styled: argument " .. i .. " must be text, a text_component or a number, got " .. I.type_name(x), 2)
+			error("styled: argument " .. i .. " must be text, a number or a text_component, got " .. I.type_name(x), 2)
 		end
 	end
+	if n > 0 then segments[#segments + 1] = table.concat(text, "", 1, n) end
+	local parts = read_styled(segments)
 	if #parts == 0 then return setmetatable({ text = "" }, COMPONENT) end
-	return new_component(J.component_from_table(I.wire({ text = "", extra = parts })))
+	local made = {}
+	for i = 1, #parts do made[parts[i]] = true end
+	for i = 1, #segments do if type(segments[i]) == "table" then made[segments[i]] = nil end end
+	return checked(parts, made)
 end
 
 --[[doc

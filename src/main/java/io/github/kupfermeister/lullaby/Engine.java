@@ -428,13 +428,23 @@ public final class Engine {
         return commands;
     }
 
-    /** First start: copies config.lua and scripts/lullaby.lua if they are missing. */
+    /**
+     * Every start: copies config.lua, .luarc.json (VS Code's Lua extension: LuaJIT) and scripts/lullaby.lua if they
+     * are missing, and writes lullaby.d.lua (the names for VS Code, made from the doc blocks at build) whenever it
+     * differs from this jar's, so the editor always knows exactly this version's names.
+     */
     void createDefaults() throws IOException {
         Files.createDirectories(dataFolder);
         copyDefault("/defaults/config.lua", dataFolder.resolve("config.lua"));
+        copyDefault("/defaults/luarc.json", dataFolder.resolve(".luarc.json"));
         if (!Files.exists(scriptsFolder)) {
             Files.createDirectories(scriptsFolder);
             copyDefault("/defaults/lullaby.lua", scriptsFolder.resolve("lullaby.lua"));
+        }
+        try (InputStream in = Engine.class.getResourceAsStream("/editor/lullaby.d.lua")) {
+            byte[] names = in.readAllBytes();
+            Path target = dataFolder.resolve("lullaby.d.lua");
+            if (!Files.exists(target) || !java.util.Arrays.equals(Files.readAllBytes(target), names)) Files.write(target, names);
         }
     }
 

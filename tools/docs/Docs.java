@@ -141,6 +141,7 @@ public final class Docs {
         }
         Files.writeString(out.resolve("lullaby.md"), markdown(shown, minecraft));
         Files.writeString(out.resolve("lullaby.d.lua"), luals(shown));
+        Files.writeString(out.resolve("vscode-index.json"), vscodeIndex(shown));
         System.out.println("docs: " + shown.size() + " entries -> " + out);
     }
 
@@ -863,6 +864,36 @@ public final class Docs {
      * other page a type word names gets an empty class, so the type is known. A returns: line that is a plain type
      * list ("player · nil", "boolean (false if ...)": the words in brackets become the note) gives @return.
      */
+    /** The docs site, as README.md names it: the VS Code extension's links go to SITE + "#" + id. */
+    static final String SITE = "https://kupfermeister.github.io/Lullaby/";
+
+    /**
+     * The word list of the VS Code extension (tools/vscode): every word that has a page, as {"site": SITE, "words":
+     * {word: [id, page name]}}. A page gives its id, the words of its name ("pcall( ) and xpcall( )": pcall, xpcall)
+     * and its also: words; the Lua page ("lua") also its words: (Lua's keywords and built-ins, plus search words).
+     * A page's own name wins over another page's also:, and those over the Lua page's search words.
+     */
+    private static String vscodeIndex(List<Entry> list) {
+        Map<String, String[]> own = new TreeMap<>(), also = new TreeMap<>(), lua = new TreeMap<>();
+        for (Entry e : list) {
+            String kind = e.f().get("kind");
+            if (kind.equals("java")) continue; // raw Java functions: scripts never write their names
+            String[] target = {e.id(), e.f().get("name")};
+            own.putIfAbsent(e.id(), target);
+            for (String w : e.f().get("name").split("[^\\w.]+")) if (w.matches("[A-Za-z_][\\w.]*")) own.putIfAbsent(w, target);
+            for (String w : e.f().getOrDefault("also", "").split("\\s+")) if (!w.isEmpty()) also.putIfAbsent(w, target);
+            if (e.id().equals("lua"))
+                for (String w : e.f().getOrDefault("words", "").split("\\s+")) if (w.matches("[A-Za-z_]\\w*")) lua.putIfAbsent(w, target);
+        }
+        Map<String, String[]> words = new TreeMap<>(lua);
+        words.putAll(also);
+        words.putAll(own);
+        StringJoiner j = new StringJoiner(",\n", "{\"site\":" + q(SITE) + ",\"words\":{\n", "\n}}\n");
+        for (Map.Entry<String, String[]> w : words.entrySet())
+            j.add(q(w.getKey()) + ":[" + q(w.getValue()[0]) + "," + q(w.getValue()[1]) + "]");
+        return j.toString();
+    }
+
     private static String luals(List<Entry> list) {
         StringBuilder b = new StringBuilder("---@meta\n-- Lullaby library definitions for the Lua language server. Generated, do not edit.\n");
         Map<String, Entry> byId = new HashMap<>();

@@ -1,0 +1,17 @@
+{
+  "comment": "styled( ) tags inside Lua strings: <b>, </b>, <#f00>, <click run /spawn>. Any lowercase word counts, so a typo like <bold> is colored too (styled( ) would show it as written); the tag list itself lives in lazy.lua.",
+  "scopeName": "lullaby.styled-tags",
+  "injectionSelector": "L:source.lua string -comment",
+  "patterns": [
+    {
+      "match": "(<)(/?)(#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?\\b|[a-z_]+)(?:(\\s+)([^<>]*?))?(>)",
+      "captures": {
+        "1": { "name": "punctuation.definition.tag.begin.lullaby" },
+        "2": { "name": "punctuation.definition.tag.lullaby" },
+        "3": { "name": "entity.name.tag.lullaby" },
+        "5": { "name": "entity.other.attribute-name.lullaby" },
+        "6": { "name": "punctuation.definition.tag.end.lullaby" }
+      }
+    }
+  ]
+}

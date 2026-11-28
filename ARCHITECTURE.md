@@ -113,6 +113,12 @@ Other files:
   [guide.txt](tools/docs/guide.txt)). Not part of the plugin. It makes one page per event from `events.txt` and the hand
   marks in [event-marks.txt](tools/docs/event-marks.txt) (tested, busy, thread), which give the status dot.
 - [types.lua](tools/docs/design/types.lua): the agreed list of every value type, a design page, not loaded.
+- [tools/vscode/](tools/vscode/extension.js): the VS Code extension (not part of the plugin): a docs link on every
+  word that has a page (Lua's words go to "Lua basics"), colored `styled( )` tags in strings, color swatches for hex
+  tags. Its word list `vscode-index.json` comes from the docs build (`vscodeIndex` in Docs.java); `gradlew vscode`
+  packs it as `build/libs/lullaby-vscode-<version>.vsix` without npm (part of every build). The plugin itself writes
+  `lullaby.d.lua` (from the same docs build, packed into the jar) and `.luarc.json` into `plugins/lullaby` at start
+  (`createDefaults` in Engine.java), so the editor always knows the running version's names.
 - [build.gradle.kts](build.gradle.kts) and [gradle.properties](gradle.properties): the build; `minecraftVersion`
   there is the single place for the version.
 - LuaJava and LuaJIT (Windows, Linux, macOS) are packed into the plugin jar, not relocated: each Paper plugin has its
@@ -255,7 +261,7 @@ has to be marked by hand. The GitHub job checks out the whole history for this.
   first. Type `stop` to end it.
 - `gradlew events` writes `src/main/resources/lullaby/events.txt` (also part of every build; it only runs again
   when the Paper version or EventList.java changes).
-- `gradlew docs` builds the docs site into `build/docs`. GitHub runs the same on every push to `main` and publishes
+- `gradlew docs` builds the docs site into `build/docs` (also part of every build: the jar carries its `lullaby.d.lua`, the VS Code extension its word list). GitHub runs the same on every push to `main` and publishes
   it ([docs.yml](.github/workflows/docs.yml)).
 
 ## Recipes

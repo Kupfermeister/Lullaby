@@ -29,7 +29,7 @@ name: Setup
 kind: guide
 group: Guide
 also: guide_server guide_editor
-words: test server local install paper java setup localhost eula op editor vscode visual studio code autocomplete suggestions hover underline lullaby.d.lua luarc luarc.json extension sumneko download
+words: test server local install paper java setup localhost eula op editor vscode visual studio code autocomplete suggestions hover underline lullaby.d.lua luarc luarc.json extension sumneko download vsix links colors
 lead: A private test server on your own computer, and VS Code set up to know every Lullaby name. Done once.
 text:
   ## Test server
@@ -46,12 +46,12 @@ text:
   1. **Install VS Code** from code.visualstudio.com and open it.
   2. **Add Lua.** Click the four squares on the far left (`Ctrl+Shift+X`), search `Lua`, install **Lua** by **sumneko**.
   3. **Open the folder.** **File → Open Folder…**, pick `plugins/lullaby` in your server folder. If asked whether you trust the authors, click **Yes**.
-  4. **Add the name list.** [Download lullaby.d.lua](lullaby.d.lua); your browser puts it in your **Downloads** folder. Move it into `plugins/lullaby`, right next to `config.lua`, **not** into `scripts` (a file in `scripts` would run as a script). The easy way: drag it from Downloads onto the empty space in VS Code's left side, below the files. Only the editor reads it; Lullaby never runs it.
-  5. **Tell VS Code which Lua.** Right-click the empty space on the left, **New File…**, name it `.luarc.json` (dot in front), paste `{ "runtime.version": "LuaJIT" }`, save with `Ctrl+S`. Without it, some correct code is marked wrong.
+  4. **Add Lullaby's extension.** On the [Lullaby releases page](https://github.com/Kupfermeister/Lullaby/releases), download `lullaby-vscode-<version>.vsix` from the newest release (next to the jar). In VS Code open the extensions (`Ctrl+Shift+X`), click **…** at the top of that list, **Install from VSIX…**, pick the file. Now pointing at any word gives a link to its page here (Lua's own words lead to [Lua basics](#lua)), and tags in [styled( )](#styled) texts are colored.
+  5. **Start the server once with the new Lullaby.** It writes `lullaby.d.lua` (every Lullaby name, for the suggestions) and `.luarc.json` (tells VS Code it is LuaJIT) into `plugins/lullaby` by itself, and renews `lullaby.d.lua` at every start, so it always matches your Lullaby. Only the editor reads them; Lullaby never runs them.
 
   The left side now shows `scripts`, `.luarc.json`, `config.lua`, `lullaby.d.lua`. To check: in `scripts` make `test.lua`, type `mess` and a list pops up with `message`; point at it to see its description. Delete `test.lua` afterwards, or the next reload runs it. Nothing pops up? `Ctrl+Shift+P`, `Reload Window`.
 
-  > After a Lullaby update, download `lullaby.d.lua` again and replace the old one.
+  > After a Lullaby update, install the new `.vsix` the same way for the newest links; the names renew by themselves.
 status: unconfirmed
 ]]
 

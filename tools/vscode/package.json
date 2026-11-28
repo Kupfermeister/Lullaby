@@ -1,0 +1,22 @@
+{
+  "name": "lullaby",
+  "displayName": "Lullaby",
+  "description": "Docs links on every word and colored styled( ) tags for Lullaby scripts",
+  "version": "0.0.0",
+  "publisher": "kupfermeister",
+  "license": "SEE LICENSE IN the Lullaby repository",
+  "repository": { "type": "git", "url": "https://github.com/Kupfermeister/Lullaby" },
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:lua"],
+  "main": "./extension.js",
+  "contributes": {
+    "grammars": [
+      {
+        "scopeName": "lullaby.styled-tags",
+        "path": "./styled-tags.tmLanguage.json",
+        "injectTo": ["source.lua"]
+      }
+    ]
+  }
+}

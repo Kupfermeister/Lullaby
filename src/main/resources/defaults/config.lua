@@ -16,6 +16,14 @@ return {
   -- Warn when a script waits longer than a day (tasks end on reload and restart; store a time in script data instead).
   long_wait_warning = true,
 
+  -- Lullaby's file functions (coming: file editing, reading databases) may only touch the folders listed here
+  -- (paths from the server folder). file_safety = false: any file the server can reach.
+  file_safety = true,
+  file_whitelist = {
+    "plugins/lullaby",
+    -- "world", -- whitelist world folders here, for world managers for example
+  },
+
   -- The same error repeating within this many seconds is counted instead of shown again.
   error_repeat_seconds = 10,
 
@@ -53,10 +61,9 @@ return {
 
   -- Server-side mining (for blocks register_block{ } changes, so no game mines them wrongly). true: every player's
   -- game is told it can't mine anything (its break speed attribute is always 0) and the server mines every block the
-  -- vanilla way, so a lagging player breaks late, never wrongly. "on_start": the game keeps its real value and gets 0
-  -- only when the player starts hitting a block the server must mine (worse: a block that breaks at once looks broken
-  -- for a moment before the server puts it back). The server's own value never changes. false: off; then
-  -- register_block{ } refuses an appearance that would mine at another speed than the block itself (red error).
+  -- vanilla way, so a lagging player breaks late, never wrongly (creative players still break by themselves). The
+  -- server's own value never changes. false (the default): off; then register_block{ } refuses an appearance that
+  -- would mine at another speed than the block itself (red error).
   custom_hardness = false,
 
   -- Sound mosaicing: /lullaby mosaic play <file> [filters] [-overwrite] rebuilds an audio file (.wav, .mp3, .ogg) in

@@ -296,7 +296,7 @@ name: register_block{ }
 kind: doing
 group: Blocks
 words: custom block new block override carrier appearance registry hardness sound loot tool
-syntax: register_block{ id = text, carrier = block state, appearance = block state, hardness = number, sound = ..., tags = { ... }, entity = blueprint, ... }
+syntax: register_block{ id = text, carrier = block state, appearance = block state, hardness = number, sound = ..., break_sound = ..., hit_sound = ..., tags = { ... }, entity = blueprint | { ... }, ... }
 lead: Declares a new block (an id with its own namespace, like "lullaby:ruby_ore") or changes a vanilla block (an id like "stone"). A new block is a real block on the server: /setblock, events, saving and other plugins see it by its id. It copies all settings and tags of its carrier and is saved in the world as the carrier, so removing Lullaby leaves the carrier. Every field below is vanilla's own setting of the block, really used by the server (hardness in mining, friction when walking, loot when it breaks). Players' games are shown its appearance.
 arg: id | text | "namespace:name" for a new block; a vanilla id ("stone") to change that block.
 arg: carrier? | text · block_state | New blocks only (needed): the vanilla block it copies and is saved as.
@@ -309,24 +309,64 @@ arg: friction? | number | Slipperiness (vanilla 0.6, ice 0.98).
 arg: speed_factor? | number | Walking speed on it (vanilla 1, soul sand 0.4).
 arg: jump_factor? | number | Jump height from it (vanilla 1, honey 0.5).
 arg: light? | number | Light it gives, 0 to 15. Light already in the world updates when blocks near it change.
-arg: sound? | text · false · table | Its sounds on the server: a block id to take that block's ("stone"), false for none, or { break = , step = , place = , hit = , fall = , volume = , pitch = } (sound ids, also a resource pack's; false: that one silent; missing: stone's). The server plays them where vanilla's server plays block sounds (placing heard by others, steps and falls of mobs and other players). Break and hit sounds in the games don't use it: vanilla sends those as events carrying a block state or only a position, and the game takes the sound from that block (see particles; break_sound and hit_sound silence them).
+arg: sound? | text · false · table | Its sounds on the server: a block id to take that block's ("stone"), false for none, or { break = , step = , place = , hit = , fall = , volume = , pitch = } (sound ids, also a resource pack's; false: that one silent; missing: stone's). The server plays them where vanilla's server plays block sounds (placing heard by others, steps and falls of mobs and other players). Break and hit sounds in the games don't use it: vanilla sends those as events carrying a block state or only a position, and the game takes the sound from that block (see particles; break_sound and hit_sound change them).
 arg: particles? | text · block_state · false | The block state put into vanilla's break event and block particle packets: the game shows its particles and plays its break sound. Default: the carrier (a vanilla block: itself). false: those packets and the hit events aren't sent (no break or hit particles and sounds). The hit events (particles and hit sound while mining) carry only a position, so the game takes them from the block it is shown: they can't be changed, only dropped.
-arg: break_sound? | boolean | false: breaking it shows the particles in the games but plays no sound (vanilla's particles-only break event is sent instead, the one its straw bed uses). The breaker hears no sound only when the server mines the block (custom_hardness on in the config); with it off, or in creative, the breaker's own game plays the break, others still hear nothing. Default: true.
-arg: hit_sound? | boolean | false: hitting it while mining shows the particles in the games but plays no hit sound (vanilla's particles-only hit event is sent instead), for everyone, the miner too. Default: true.
+arg: break_sound? | boolean · table | The sound of breaking it in the games. false: none, the particles stay (vanilla's particles-only break event is sent instead, the one its straw bed uses). A table: that sound instead, with sound{ }'s fields sound, source, volume, pitch and seed (no player, pos or entity: it plays at the block for everyone who sees the break), like { sound = "block.glass.break", pitch = 0.8 }; source missing: "block" (the Blocks volume slider, as vanilla's block sounds). true or missing: vanilla's. The breaker gets it only when the server mines the block (custom_hardness on in the config); with it off, or in creative, the breaker's own game plays its normal break sound.
+arg: hit_sound? | boolean · table | The sound of hitting it while mining, for everyone, the miner too. false: none, the particles stay (vanilla's particles-only hit event is sent instead). A table: that sound instead, as for break_sound (vanilla plays the hit sound every 4 ticks, quieter than the break: about volume 0.25 and pitch 0.5 of the block's sound). true or missing: vanilla's.
 arg: loot? | text · false | Its loot table, like "minecraft:blocks/diamond_ore". false: drops nothing.
 arg: push_reaction? | text | What pistons do, by vanilla's names: "push_pull" (moved), "push" (pushed only), "popped" (breaks), "immoveable", "ignore_entity".
 arg: replaceable? | boolean | Placing a block into it replaces it (like grass or snow).
 arg: ignited_by_lava? | boolean | Lava sets it on fire.
 arg: note_instrument? | text | The sound of a note block on it ("harp", "bass", "bell", ...).
 arg: map_color? | number | Its color on maps: vanilla's map color id, 0 to 63.
-arg: entity? | blueprint | An entity every player who gets the block sees at its center (only in their game, never a real entity): made from this blueprint, shown with the block and gone with it.
+arg: entity? | blueprint · list | Entities every player who gets the block sees at it (only in their game, never real entities), shown with the block and gone with it. One blueprint: one entity at the block's center. A list: several, each a blueprint or { blueprint = , offset = vec3(...) } (offset: blocks from the center, x east, y up, z south). Offsets and the entities' turn follow the block: offsets are given as the block faces north (blocks with a facing property; up and down tip them so the north side points that way) or stands at rotation 0 (signs, banners, heads); other blocks keep them as given. A display's own transformation turns with it.
 returns: nothing
 note: Works only while scripts load (at the top of a file). Minecraft only takes new blocks at server start: a new block (or another carrier) is written into plugins/lullaby/blocks.txt and exists from the next start on (a yellow warning says so); the fields apply at once on every load. A block no script declares anymore stays as it was, so placed ones are kept; delete its line in blocks.txt and restart to remove it. A vanilla block no script changes anymore is vanilla again.
-note: Players' games work out mining speed from the block they are shown. With custom_hardness on in the config (true), every game is told it can't mine and the server mines every block as vanilla does, so a block mines at its real speed and a lagging player breaks late, never wrongly; "on_start" does this only for blocks the server must mine (worse: a block that breaks at once looks broken for a moment). With it off, a block that would mine at another speed is a red error and its fields aren't used. A player's own step, fall and place sounds are made by their own game from the block it shows (vanilla sends them only to the others, so nothing is heard twice).
+note: Players' games work out mining speed from the block they are shown. With custom_hardness on in the config (true), every game is told it can't mine and the server mines every block as vanilla does, so a block mines at its real speed and a lagging player breaks late, never wrongly. With it off (the default), a block that would mine at another speed is a red error and its fields aren't used. A player's own step, fall and place sounds are made by their own game from the block it shows (vanilla sends them only to the others, so nothing is heard twice).
 example:
-  register_block{ id = "lullaby:ruby_ore", carrier = "stone", appearance = "redstone_ore[lit=true]", hardness = 3, tags = { "mineable/pickaxe", "needs_iron_tool" }, loot = "minecraft:blocks/diamond_ore" }
+  register_block{
+    id = "lullaby:ruby_ore",
+    carrier = "stone",
+    appearance = "redstone_ore[lit=true]",
+    hardness = 3,
+    tags = { "mineable/pickaxe", "needs_iron_tool" },
+    loot = "minecraft:blocks/diamond_ore",
+  }
+
   register_block{ id = "leaf_litter", sound = "stone" }
-  register_block{ id = "lullaby:big_head", carrier = "stone", appearance = "barrier", entity = blueprint{ type = "item_display", display_data = { item = { item = "player_head" }, transformation = { scale = vec3(2, 2, 2) } } } }
+
+  register_block{
+    id = "oak_planks",
+    break_sound = { sound = "block.glass.break", pitch = 1.5 },
+    hit_sound = false,
+  }
+
+  -- a pen lying on every crafting table: a yellow body and a black nib
+  register_block{
+    id = "crafting_table",
+    entity = {
+      {
+        blueprint = blueprint{
+          type = "block_display",
+          display_data = {
+            block_state = "yellow_concrete",
+            transformation = { translation = vec3(-0.2, 0, -0.03), scale = vec3(0.4, 0.06, 0.06) },
+          },
+        },
+        offset = vec3(0, 0.5, 0.15),
+      },
+      {
+        blueprint = blueprint{
+          type = "block_display",
+          display_data = {
+            block_state = "black_concrete",
+            transformation = { translation = vec3(0.2, 0.01, -0.02), scale = vec3(0.06, 0.04, 0.04) },
+          },
+        },
+        offset = vec3(0, 0.5, 0.15),
+      },
+    },
+  }
 expert: Thread | main thread, like every script
 expert: Cost | declaring: a few µs each, plus up to a few ms per load for checking all tools against changed blocks; players' games: every chunk and block update sent is checked (about 1–5 µs per chunk without changed blocks, guess, not measured)
 expert: Under the hood | new blocks are put into vanilla's block registry at plugin load and fields written into vanilla's own block fields (CustomBlocks.java, BlockFields.java); a hook in each player's connection swaps the appearance into every packet that shows a block and rebuilds the effects; server mining in BreakSpeed.java
@@ -348,9 +388,33 @@ function lib.register_block(a)
 	end
 	if a.particles ~= nil and a.particles ~= false then fields.particles = state_text(a.particles, "particles") end
 	if a.entity ~= nil then
-		local bp = I.blueprint_fields(a.entity)
-		if not bp then error("register_block{}: entity must be a blueprint (blueprint{ type = \"item_display\", ... }), got " .. I.type_name(a.entity), 2) end
-		fields.entity = bp
+		-- Java gets a list of { blueprint = its fields, offset = vec3 or nil } (Java checks offset).
+		local list, need = {}, "a blueprint, or a list of blueprints and { blueprint = , offset = vec3(...) }"
+		local one = I.blueprint_fields(a.entity)
+		-- FORMAT: register_block entity is not a blueprint or list of them
+		if one then
+			list[1] = { blueprint = one }
+		elseif type(a.entity) == "table" and debug_getmetatable(a.entity) == nil and #a.entity > 0 then
+			for i = 1, #a.entity do
+				local e = a.entity[i]
+				local bp = I.blueprint_fields(e)
+				if bp then
+					list[i] = { blueprint = bp }
+				elseif type(e) == "table" and debug_getmetatable(e) == nil and I.blueprint_fields(e.blueprint) then
+					for k in raw_next, e do
+						if k ~= "blueprint" and k ~= "offset" then
+							error("register_block{}: entity[" .. i .. "] takes blueprint and offset, got " .. tostring(k), 2)
+						end
+					end
+					list[i] = { blueprint = I.blueprint_fields(e.blueprint), offset = e.offset }
+				else
+					error("register_block{}: entity[" .. i .. "] must be a blueprint or { blueprint = , offset = }, got " .. I.type_name(e), 2)
+				end
+			end
+		else
+			error("register_block{}: entity must be " .. need .. ", got " .. I.type_name(a.entity), 2)
+		end
+		fields.entity = list
 	end
 	local info = debug_getinfo(2, "Sl")
 	J.block_decl((a.id:gsub("[\t\n]", " ")), state_text(a.carrier, "carrier"), state_text(a.appearance, "appearance"),

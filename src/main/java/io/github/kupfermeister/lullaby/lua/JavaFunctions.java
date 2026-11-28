@@ -62,9 +62,9 @@ final class JavaFunctions {
             push(L, problem);
             return 1;
         });
-        // config custom_hardness: 0 off, 1 always (true), 2 "on_start"; once per load (nms/BreakSpeed.java).
+        // config custom_hardness (true or false); once per load (nms/BreakSpeed.java).
         addFree(lua, "break_speed_config", L -> {
-            io.github.kupfermeister.lullaby.nms.BreakSpeed.configure(engine.plugin(), (int) L.toInteger(1));
+            io.github.kupfermeister.lullaby.nms.BreakSpeed.configure(engine.plugin(), L.toBoolean(1));
             return 0;
         });
         // config sound_mosaicing (the whole section as one wire table); once per load. nil, or a warning text.

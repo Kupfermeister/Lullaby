@@ -10,7 +10,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.ChannelPromise;
 import io.papermc.paper.event.server.ServerResourcesReloadedEvent;
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import io.github.kupfermeister.lullaby.lua.Wire;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.shorts.Short2ObjectOpenHashMap;
 import java.io.IOException;
@@ -22,7 +22,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -123,13 +122,15 @@ import org.bukkit.plugin.Plugin;
  * before the world loads a chunk) and Paper's anti-xray off.</li>
  * <li><b>The players' games.</b> They only know vanilla's blocks. A hook in each player's pipeline ({@link
  * ClientHook}) puts the appearance into every packet that shows a block (chunks, block updates, block displays,
- * endermen's block) and spawns and removes the entities shown at blocks with the chunks. No effect is ever made up:
- * only vanilla's own packets go out, with a field changed or not at all. The break event (level event 2001) and
+ * endermen's block) and spawns and removes the entities shown at blocks with the chunks. No effect is made up
+ * (except a break_sound or hit_sound table, jft's choice: vanilla's sound packet at the block): only vanilla's own packets
+ * go out, with a field changed or not at all. The break event (level event 2001) and
  * block particle packets carry a block state: the effect state (particles field; a new block's carrier) goes in
  * there, so the game plays that state's particles and break sound; particles = false drops them. The hit events
  * vanilla's server sends while someone mines (2019: particles, 2020: particles and hit sound; 26.x sends them to
  * everyone, the miner too) carry only a position and face: the game takes the particles and sound from the block it
- * shows there, so they can't be changed; particles = false drops them.</li>
+ * shows there; particles = false drops them, break_sound and hit_sound turn 2001 into the particles-only 2014 and 2020
+ * into 2019.</li>
  * <li><b>Mining.</b> The game works out mining speed from the block it is shown. With {@code custom_hardness} on,
  * the server does all mining ({@link BreakSpeed}). With it off, a block whose appearance mines differently is
  * refused (red error) and shown as itself.</li>
@@ -147,8 +148,15 @@ public final class CustomBlocks {
     public record Custom(String id, Block block, BlockState carrier) {
     }
 
-    /** An entity shown at each block of a state: its type and entity data (from a blueprint). */
-    record Attach(EntityType<?> type, List<SynchedEntityData.DataValue<?>> data) {
+    /**
+     * One entity shown at each block: its type and entity data (from a blueprint), and where it sits from the block's
+     * center (x, y, z in blocks) as the block faces north (facing property) or stands at rotation 0 (rotation property).
+     */
+    record Part(EntityType<?> type, List<SynchedEntityData.DataValue<?>> data, double x, double y, double z) {
+    }
+
+    /** A Part placed for one block state: the offset and the entity's yaw and pitch turned with the block. */
+    record Placed(EntityType<?> type, List<SynchedEntityData.DataValue<?>> data, double x, double y, double z, float yaw, float pitch) {
     }
 
     /**
@@ -156,11 +164,13 @@ public final class CustomBlocks {
      * effect: the state put into vanilla's break event (2001) and block particle packets instead (its particles and
      * sound), or -1: those packets aren't sent (particles = false). noHit: vanilla's hit events (2019, 2020) for
      * this block aren't sent (they carry only a position and face, so they can't be changed, only dropped).
-     * quietBreak: the break event goes out as vanilla's particles-only break event (2014, same block state field).
-     * quietHit: the hit event with sound (2020) goes out as vanilla's particles-only one (2019, same fields).
+     * breakSound / hitSound (null: vanilla's): the break event goes out as vanilla's particles-only break event (2014,
+     * same block state field) and the hit event with sound (2020) as vanilla's particles-only one (2019, same fields);
+     * a sound other than SILENT is then sent as vanilla's sound packet at the block (break_sound / hit_sound tables).
+     * attach: the entities shown at each block of the state (null: none).
      */
-    record Maps(int[] look, int[] effect, boolean[] noHit, boolean[] quietBreak, boolean[] quietHit, boolean[] serverMined,
-            Attach[] attach) {
+    record Maps(int[] look, int[] effect, boolean[] noHit, Packets.BlockSound[] breakSound, Packets.BlockSound[] hitSound,
+            Placed[][] attach) {
         boolean changes(int id) {
             return id >= 0 && id < look.length && look[id] != id;
         }
@@ -173,15 +183,15 @@ public final class CustomBlocks {
             return id >= 0 && id < noHit.length && noHit[id];
         }
 
-        boolean quietBreak(int id) {
-            return id >= 0 && id < quietBreak.length && quietBreak[id];
+        Packets.BlockSound breakSound(int id) {
+            return id >= 0 && id < breakSound.length ? breakSound[id] : null;
         }
 
-        boolean quietHit(int id) {
-            return id >= 0 && id < quietHit.length && quietHit[id];
+        Packets.BlockSound hitSound(int id) {
+            return id >= 0 && id < hitSound.length ? hitSound[id] : null;
         }
 
-        Attach attach(int id) {
+        Placed[] attach(int id) {
             return id >= 0 && id < attach.length ? attach[id] : null;
         }
     }
@@ -196,9 +206,10 @@ public final class CustomBlocks {
     private static Map<Block, Optional<BlockState>> particles = new IdentityHashMap<>();
     /** Block → its tags when a declaration set them (also again after each data pack reload). */
     private static Map<Block, List<TagKey<Block>>> tags = new IdentityHashMap<>();
-    private static Map<Block, Attach> entities = new IdentityHashMap<>();
-    /** Blocks whose break sound (break_sound = false) or hit sound (hit_sound = false) is silent in the games. */
-    private static Set<Block> quietBreaks = Set.of(), quietHits = Set.of();
+    /** Block → the entities shown at each of its blocks, when a declaration gives them. */
+    private static Map<Block, List<Part>> entities = new IdentityHashMap<>();
+    /** Block → its break or hit sound (break_sound / hit_sound), when not vanilla's. */
+    private static Map<Block, Packets.BlockSound> breakSounds = Map.of(), hitSounds = Map.of();
     private static volatile Maps maps;
     private static Path ledgerFile;
     private static final String NAME = "lullaby_custom_blocks"; // the hook's name in a player's network pipeline
@@ -212,13 +223,6 @@ public final class CustomBlocks {
 
     public static Custom byBlock(Block block) {
         return BY_BLOCK.get(block);
-    }
-
-    /** Whether the server mines this state (the game would mine or sound it differently). Any thread. */
-    public static boolean serverMined(BlockState state) {
-        Maps m = maps;
-        int id = Block.getId(state);
-        return m != null && id >= 0 && id < m.serverMined.length && m.serverMined[id];
     }
 
     // ---- the ledger and registration (plugin load, main thread, before any world) --------------------------------
@@ -255,7 +259,7 @@ public final class CustomBlocks {
                 log.error("Lullaby: blocks.txt line \"{}\": {}", line, e.getMessage()); // FORMAT
             }
         }
-        buildMaps(false);
+        buildMaps();
     }
 
     private static BlockState vanillaState(String text, String what) {
@@ -379,8 +383,8 @@ public final class CustomBlocks {
         Map<Block, BlockState> look = new IdentityHashMap<>();
         Map<Block, Optional<BlockState>> parts = new IdentityHashMap<>();
         Map<Block, List<TagKey<Block>>> newTags = new IdentityHashMap<>();
-        Map<Block, Attach> ents = new IdentityHashMap<>();
-        Set<Block> qBreaks = Collections.newSetFromMap(new IdentityHashMap<>()), qHits = Collections.newSetFromMap(new IdentityHashMap<>());
+        Map<Block, List<Part>> ents = new IdentityHashMap<>();
+        Map<Block, Packets.BlockSound> bSounds = new IdentityHashMap<>(), hSounds = new IdentityHashMap<>();
         Set<String> seen = new HashSet<>();
         boolean ledgerChanged = false;
         for (Decl d : decls) {
@@ -441,14 +445,14 @@ public final class CustomBlocks {
                             t.add(TagKey.create(Registries.BLOCK, tid));
                         }
                     }
-                    Attach at = f.has("entity") ? attach(f.table("entity"), slots) : null;
-                    boolean breakSound = f.bool("break_sound", true), hitSound = f.bool("hit_sound", true);
+                    List<Part> at = f.has("entity") ? parts(f, slots) : null;
+                    Packets.BlockSound breakSound = blockSound(f, "break_sound"), hitSound = blockSound(f, "hit_sound");
                     BlockFields.apply(block, f); // checks every block field before writing any
                     List<String> known = new ArrayList<>(BlockFields.writableNames());
                     known.addAll(List.of("particles", "tags", "entity", "break_sound", "hit_sound"));
                     f.only(known);
-                    if (!breakSound) qBreaks.add(block);
-                    if (!hitSound) qHits.add(block);
+                    if (breakSound != null) bSounds.put(block, breakSound);
+                    if (hitSound != null) hSounds.put(block, hitSound);
                     if (part != null) parts.put(block, part);
                     if (t != null) newTags.put(block, t);
                     if (at != null) ents.put(block, at);
@@ -465,7 +469,8 @@ public final class CustomBlocks {
                 }
                 if (showing != null && showing.getBlock() != block) look.put(block, showing);
             } catch (RuntimeException e) {
-                problems.add(problem("error", d, "register_block{}: " + e.getMessage()));
+                String msg = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
+                problems.add(problem("error", d, msg.startsWith("register_block{}") ? msg : "register_block{}: " + msg));
             }
         }
         // Orphans: registered blocks no script declares now keep their last appearance (checked like declared ones).
@@ -482,24 +487,45 @@ public final class CustomBlocks {
         particles = parts;
         tags = newTags;
         entities = ents;
-        quietBreaks = qBreaks;
-        quietHits = qHits;
+        breakSounds = bSounds;
+        hitSounds = hSounds;
         applyTags();
-        buildMaps(customHardness);
+        buildMaps();
         if (changed) resendChunks();
         return String.join("\n", problems);
     }
 
-    /** The entity shown at each block: a blueprint's fields, made once into a vanilla entity to read its data. */
-    private static Attach attach(Fields b, IntFunction<Object> slots) {
-        String what = "register_block{}: entity";
-        EntityType<?> type = Entities.type(b, what);
-        ServerLevel level = MinecraftServer.getServer().overworld();
-        Entity body = Entities.create(type, new Entities.Place(level, 0, 0, 0, 0, 0), what);
-        for (Runnable change : Entities.prepare(b, body, slots, true, true)) change.run();
-        b.done();
-        List<SynchedEntityData.DataValue<?>> data = body.getEntityData().getNonDefaultValues();
-        return new Attach(type, data == null ? List.of() : List.copyOf(data));
+    /**
+     * The entities shown at each block (Lua sends a list of { blueprint = its fields, offset = vec3 or nil }): each
+     * blueprint made once into a vanilla entity to read its data.
+     */
+    private static List<Part> parts(Fields f, IntFunction<Object> slots) {
+        List<Part> out = new ArrayList<>();
+        List<Object> list = f.list("entity");
+        for (int i = 0; i < list.size(); i++) {
+            Fields e = new Fields("register_block{}: entity[" + (i + 1) + "]", list.get(i));
+            double[] offset = e.has("offset") ? e.vec3("offset") : new double[3];
+            Fields b = e.table("blueprint");
+            e.done();
+            String what = e.what();
+            EntityType<?> type = Entities.type(b, what);
+            ServerLevel level = MinecraftServer.getServer().overworld();
+            Entity body = Entities.create(type, new Entities.Place(level, 0, 0, 0, 0, 0), what);
+            for (Runnable change : Entities.prepare(b, body, slots, true, true)) change.run();
+            b.done();
+            List<SynchedEntityData.DataValue<?>> data = body.getEntityData().getNonDefaultValues();
+            out.add(new Part(type, data == null ? List.of() : List.copyOf(data), offset[0], offset[1], offset[2]));
+        }
+        return out;
+    }
+
+    /** break_sound / hit_sound: missing or true: vanilla's (null); false: silent; a table: that sound. */
+    private static Packets.BlockSound blockSound(Fields f, String field) {
+        Object v = f.raw(field);
+        if (v == null || Boolean.TRUE.equals(v)) return null;
+        if (Boolean.FALSE.equals(v)) return Packets.BlockSound.SILENT;
+        if (v instanceof Wire.Table t && t.kind < 0) return Packets.blockSound(f.table(field));
+        throw f.wrong(field, "true, false or a sound like { sound = \"block.glass.break\" }", v);
     }
 
     private static final String HARDNESS_OFF = ", so the game would mine it at another speed than the server."
@@ -542,30 +568,28 @@ public final class CustomBlocks {
 
     /**
      * Rebuilds what the hooks read. For each state: the appearance number; the effect state (the particles field, a
-     * new block's carrier, a vanilla block itself; -1: none); whether hit events are dropped; whether the server
-     * mines it in on_start mode (the game would mine it at another speed, or break it with other particles than the
-     * effect state's); its entity.
+     * new block's carrier, a vanilla block itself; -1: none); whether hit events are dropped; its break and hit sound;
+     * its entities, turned with the state's facing or rotation.
      */
-    private static void buildMaps(boolean customHardness) {
+    private static void buildMaps() {
         int size = Block.BLOCK_STATE_REGISTRY.size();
         int[] look = new int[size], effect = new int[size];
-        boolean[] noHit = new boolean[size], quietBreak = new boolean[size], quietHit = new boolean[size];
-        boolean[] mined = new boolean[size];
-        Attach[] attach = new Attach[size];
+        boolean[] noHit = new boolean[size];
+        Packets.BlockSound[] breakSound = new Packets.BlockSound[size], hitSound = new Packets.BlockSound[size];
+        Placed[][] attach = new Placed[size][];
         for (int i = 0; i < size; i++) look[i] = effect[i] = i;
         Set<Block> blocks = new HashSet<>(appearance.keySet());
         blocks.addAll(particles.keySet());
         blocks.addAll(entities.keySet());
         blocks.addAll(BY_BLOCK.keySet());
         blocks.addAll(BlockFields.changedBlocks());
-        blocks.addAll(quietBreaks);
-        blocks.addAll(quietHits);
+        blocks.addAll(breakSounds.keySet());
+        blocks.addAll(hitSounds.keySet());
         for (Block b : blocks) {
             BlockState shownAs = appearance.get(b);
             Custom c = BY_BLOCK.get(b);
             Optional<BlockState> part = particles.get(b);
-            Attach at = entities.get(b);
-            boolean qBreak = quietBreaks.contains(b), qHit = quietHits.contains(b);
+            List<Part> at = entities.get(b);
             for (BlockState s : b.getStateDefinition().getPossibleStates()) {
                 int id = Block.getId(s);
                 BlockState shown = shownAs != null ? shownAs : s;
@@ -573,14 +597,45 @@ public final class CustomBlocks {
                 BlockState p = part != null ? part.orElse(null) : (c != null ? c.carrier : s);
                 effect[id] = p == null ? -1 : Block.getId(p);
                 noHit[id] = p == null;
-                quietBreak[id] = qBreak;
-                quietHit[id] = qHit;
-                // A quiet break needs the server's break event: the breaker's own game would play the sound itself.
-                mined[id] = customHardness && (p != shown || qBreak || mining(s, shown, null) != null);
-                attach[id] = at;
+                breakSound[id] = breakSounds.get(b);
+                hitSound[id] = hitSounds.get(b);
+                attach[id] = at == null ? null : placed(at, s);
             }
         }
-        maps = new Maps(look, effect, noHit, quietBreak, quietHit, mined, attach);
+        maps = new Maps(look, effect, noHit, breakSound, hitSound, attach);
+    }
+
+    /**
+     * The parts turned for one state. A "facing" property (vanilla's Direction values) turns them from north: east,
+     * south, west a quarter turn each clockwise seen from above (offset and yaw), up and down tip them over (pitch 90
+     * and -90: the north side goes up or down, offset turned the same way). A "rotation" property (0 to 15, signs, banners, heads) turns them clockwise
+     * by 22.5 degrees per step from 0. A state with neither keeps them as given.
+     */
+    private static Placed[] placed(List<Part> parts, BlockState s) {
+        double yaw = 0, pitch = 0;
+        Property<?> facing = s.getBlock().getStateDefinition().getProperty("facing");
+        Property<?> rotation = s.getBlock().getStateDefinition().getProperty("rotation");
+        if (facing != null && s.getValue(facing) instanceof Direction d) {
+            switch (d) {
+                case UP -> pitch = 90;
+                case DOWN -> pitch = -90;
+                default -> yaw = d.get2DDataValue() * 90 - 180; // south 0, west 1, north 2, east 3: north → 0
+            }
+        } else if (rotation != null && s.getValue(rotation) instanceof Integer r) {
+            yaw = r * 22.5;
+        }
+        double ry = Math.toRadians(yaw), rp = Math.toRadians(pitch);
+        Placed[] out = new Placed[parts.size()];
+        for (int i = 0; i < out.length; i++) {
+            Part p = parts.get(i);
+            // as a display entity draws itself (yaw, then pitch, as vanilla's fixed billboard): tip around the east-west
+            // line first (pitch 90: the north side goes up), then turn clockwise seen from above
+            double y = p.y * Math.cos(rp) - p.z * Math.sin(rp), z = p.y * Math.sin(rp) + p.z * Math.cos(rp);
+            double x = p.x * Math.cos(ry) - z * Math.sin(ry);
+            z = p.x * Math.sin(ry) + z * Math.cos(ry);
+            out[i] = new Placed(p.type, p.data, x, y, z, (float) ((yaw % 360 + 360) % 360), (float) pitch);
+        }
+        return out;
     }
 
     private static void writeLedger(List<String> problems) {
@@ -621,7 +676,7 @@ public final class CustomBlocks {
      */
     public static void start(Plugin plugin, Path dataFolder) {
         if (ledgerFile == null) ledgerFile = dataFolder.resolve("blocks.txt");
-        if (maps == null) buildMaps(false);
+        if (maps == null) buildMaps();
         if (!BY_ID.isEmpty()) {
             Bukkit.getPluginManager().registerEvent(WorldInitEvent.class, LISTENER, EventPriority.LOWEST, (l, e) -> {
                 if (e instanceof WorldInitEvent init) worldCreated(((org.bukkit.craftbukkit.CraftWorld) init.getWorld()).getHandle());
@@ -733,7 +788,8 @@ public final class CustomBlocks {
      */
     private static final class ClientHook extends ChannelDuplexHandler {
         private final ServerPlayer player;
-        private final Long2ObjectOpenHashMap<Long2IntOpenHashMap> shown = new Long2ObjectOpenHashMap<>();
+        /** Chunk → block position → the ids of the entities shown there. */
+        private final Long2ObjectOpenHashMap<Long2ObjectOpenHashMap<int[]>> shown = new Long2ObjectOpenHashMap<>();
 
         ClientHook(ServerPlayer player) {
             this.player = player;
@@ -788,23 +844,33 @@ public final class CustomBlocks {
                     if (changed[0]) return new ClientboundSectionBlocksUpdatePacket(section[0], out);
                 }
                 // Vanilla's break event (particles and sound of the state in its data): the effect state goes into
-                // that field, or the packet is dropped. break_sound = false: its type becomes vanilla's particles-only
-                // break event (2014, the same block state field; vanilla's straw bed breaks this way).
+                // that field, or the packet is dropped. break_sound given: its type becomes vanilla's particles-only
+                // break event (2014, the same block state field; vanilla's straw bed breaks this way), and a sound
+                // table goes out after it as vanilla's sound packet at the block.
                 case ClientboundLevelEventPacket e when e.getType() == 2001 -> {
                     int fx = m.effect(e.getData());
                     if (fx == -1) return null;
-                    int type = m.quietBreak(e.getData()) ? 2014 : 2001;
-                    if (fx != e.getData() || type != 2001) return new ClientboundLevelEventPacket(type, e.getPos(), fx, e.isGlobalEvent());
+                    Packets.BlockSound sound = m.breakSound(e.getData());
+                    if (sound == null) {
+                        if (fx != e.getData()) return new ClientboundLevelEventPacket(2001, e.getPos(), fx, e.isGlobalEvent());
+                    } else {
+                        if (sound.sound() != null) after.add(sound.at(e.getPos()));
+                        return new ClientboundLevelEventPacket(2014, e.getPos(), fx, e.isGlobalEvent());
+                    }
                 }
                 // Vanilla's hit events carry only a position and face: the game takes the particles and sound from the
-                // block it shows there. They can be dropped, and hit_sound = false turns the one with sound (2020)
-                // into vanilla's particles-only one (2019, the same fields).
+                // block it shows there. They can be dropped, and hit_sound given turns the one with sound (2020) into
+                // vanilla's particles-only one (2019, the same fields), a sound table going out after it.
                 case ClientboundLevelEventPacket e when e.getType() == 2019 || e.getType() == 2020 -> {
                     BlockState real = stateAt(e.getPos());
                     if (real != null) {
                         int id = Block.getId(real);
                         if (m.noHit(id)) return null;
-                        if (e.getType() == 2020 && m.quietHit(id)) return new ClientboundLevelEventPacket(2019, e.getPos(), e.getData(), e.isGlobalEvent());
+                        Packets.BlockSound sound = e.getType() == 2020 ? m.hitSound(id) : null;
+                        if (sound != null) {
+                            if (sound.sound() != null) after.add(sound.at(e.getPos()));
+                            return new ClientboundLevelEventPacket(2019, e.getPos(), e.getData(), e.isGlobalEvent());
+                        }
                     }
                 }
                 // Vanilla's block particle packets (landing dust, falling dust, ...): the effect state goes into their
@@ -855,34 +921,37 @@ public final class CustomBlocks {
 
         private void spawn(long chunk, BlockPos pos, Maps m, List<Packet<?>> after) {
             BlockState real = stateAt(pos);
-            Attach a = real == null ? null : m.attach(Block.getId(real));
-            if (a == null) return;
-            int id = IDS.getAndDecrement();
-            after.add(new ClientboundAddEntityPacket(id, UUID.randomUUID(), pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, 0f, 0f,
-                    a.type, 0, Vec3.ZERO, 0));
-            if (!a.data.isEmpty()) after.add(new ClientboundSetEntityDataPacket(id, a.data));
-            shown.computeIfAbsent(chunk, k -> new Long2IntOpenHashMap()).put(pos.asLong(), id);
+            if (real != null && m.attach(Block.getId(real)) != null) spawnAs(chunk, pos, real, m, after);
         }
 
         private void removeChunk(long chunk, List<Packet<?>> after) {
-            Long2IntOpenHashMap ids = shown.remove(chunk);
-            if (ids != null && !ids.isEmpty()) after.add(new ClientboundRemoveEntitiesPacket(ids.values().toIntArray()));
+            Long2ObjectOpenHashMap<int[]> ids = shown.remove(chunk);
+            if (ids == null || ids.isEmpty()) return;
+            it.unimi.dsi.fastutil.ints.IntArrayList all = new it.unimi.dsi.fastutil.ints.IntArrayList();
+            for (int[] at : ids.values()) all.addElements(all.size(), at);
+            after.add(new ClientboundRemoveEntitiesPacket(all.toIntArray()));
         }
 
         private void blockChanged(BlockPos pos, BlockState state, Maps m, List<Packet<?>> after) {
             long chunk = ChunkKey(pos.getX() >> 4, pos.getZ() >> 4);
-            Long2IntOpenHashMap ids = shown.get(chunk);
-            if (ids != null && ids.containsKey(pos.asLong())) after.add(new ClientboundRemoveEntitiesPacket(ids.remove(pos.asLong())));
-            if (m.attach(Block.getId(state)) != null && (ids == null || !ids.containsKey(pos.asLong()))) spawnAs(chunk, pos, state, m, after);
+            Long2ObjectOpenHashMap<int[]> ids = shown.get(chunk);
+            int[] old = ids == null ? null : ids.remove(pos.asLong());
+            if (old != null) after.add(new ClientboundRemoveEntitiesPacket(old));
+            if (m.attach(Block.getId(state)) != null) spawnAs(chunk, pos, state, m, after);
         }
 
+        /** Spawns the state's entities at the block: each at its offset from the center, turned with the block. */
         private void spawnAs(long chunk, BlockPos pos, BlockState state, Maps m, List<Packet<?>> after) {
-            Attach a = m.attach(Block.getId(state));
-            int id = IDS.getAndDecrement();
-            after.add(new ClientboundAddEntityPacket(id, UUID.randomUUID(), pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, 0f, 0f,
-                    a.type, 0, Vec3.ZERO, 0));
-            if (!a.data.isEmpty()) after.add(new ClientboundSetEntityDataPacket(id, a.data));
-            shown.computeIfAbsent(chunk, k -> new Long2IntOpenHashMap()).put(pos.asLong(), id);
+            Placed[] parts = m.attach(Block.getId(state));
+            int[] ids = new int[parts.length];
+            for (int i = 0; i < parts.length; i++) {
+                Placed p = parts[i];
+                int id = ids[i] = IDS.getAndDecrement();
+                after.add(new ClientboundAddEntityPacket(id, UUID.randomUUID(), pos.getX() + 0.5 + p.x, pos.getY() + 0.5 + p.y,
+                        pos.getZ() + 0.5 + p.z, p.pitch, p.yaw, p.type, 0, Vec3.ZERO, p.yaw));
+                if (!p.data.isEmpty()) after.add(new ClientboundSetEntityDataPacket(id, p.data));
+            }
+            shown.computeIfAbsent(chunk, k -> new Long2ObjectOpenHashMap<>()).put(pos.asLong(), ids);
         }
     }
 

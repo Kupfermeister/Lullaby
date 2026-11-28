@@ -32,7 +32,6 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.bukkit.Bukkit;
@@ -46,15 +45,9 @@ import org.bukkit.plugin.Plugin;
 /**
  * Server-side mining (config {@code custom_hardness}). A game works out mining speed from its own copy of the
  * {@code minecraft:block_break_speed} attribute and the block it is shown, and breaks blocks by itself; for blocks
- * whose appearance mines differently that would be wrong. Two modes:
- *
- * <ul>
- * <li><b>always</b> (config true): every game's copy of the attribute is always 0 ("can't mine"), so no game ever
- * breaks a block by itself and the server mines everything. A lagging player then breaks late, never wrongly.</li>
- * <li><b>on_start</b>: the game keeps its real value and gets 0 only when the player starts hitting a block the server
- * must mine ({@link CustomBlocks#serverMined}), and the real value back when they stop. Worse: a block whose
- * appearance breaks at once is broken in the game for a moment before the 0 arrives (the server puts it back).</li>
- * </ul>
+ * whose appearance mines differently that would be wrong. With the config on, every game's copy of the attribute is
+ * always 0 ("can't mine"), so no game ever breaks a block by itself and the server mines everything (creative players
+ * excepted: their game breaks at once by itself). A lagging player then breaks late, never wrongly.
  *
  * <p>Only the game is told 0: the server's own attribute never changes. <b>The server mines</b> as vanilla's server
  * does: it already follows the mining from "start digging" on and sends the hit events; it only waits for the game's
@@ -73,11 +66,9 @@ public final class BreakSpeed {
     private static final String NAME = "lullaby_break_speed"; // the hook's name in a player's network pipeline
     private static final long NONE = Long.MIN_VALUE; // no block (BlockPos.asLong never gives it for a real position)
     private static final Listener JOINS = new Listener() { };
-    public static final int OFF = 0, ALWAYS = 1, ON_START = 2;
-    private static int mode = OFF;
     private static boolean on;
 
-    /** Config custom_hardness is on (either mode) at this load. */
+    /** Config custom_hardness is on at this load. */
     public static boolean on() {
         return on;
     }
@@ -99,12 +90,11 @@ public final class BreakSpeed {
         }
     }
 
-    /** Config {@code custom_hardness}: OFF, ALWAYS or ON_START. Main thread; the same mode again changes nothing. */
-    public static void configure(Plugin plugin, int newMode) {
-        if (newMode == mode) return;
+    /** Config {@code custom_hardness}. Main thread; the same value again changes nothing. */
+    public static void configure(Plugin plugin, boolean turnOn) {
+        if (turnOn == on) return;
         stop();
-        if (newMode == OFF) return;
-        mode = newMode;
+        if (!turnOn) return;
         on = true;
         Bukkit.getPluginManager().registerEvent(PlayerJoinEvent.class, JOINS, EventPriority.LOWEST, (listener, e) -> {
             if (e instanceof PlayerJoinEvent join) hook(((org.bukkit.craftbukkit.entity.CraftPlayer) join.getPlayer()).getHandle());
@@ -128,7 +118,6 @@ public final class BreakSpeed {
     public static void stop() {
         if (!on) return;
         on = false;
-        mode = OFF;
         HandlerList.unregisterAll(JOINS);
         MINING.clear();
         for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) {
@@ -157,12 +146,10 @@ public final class BreakSpeed {
         } catch (NoSuchElementException | IllegalArgumentException ignored) {
             return; // the connection closed in between
         }
-        if (mode == ALWAYS) {
-            channel.eventLoop().execute(() -> {
-                ChannelHandlerContext ctx = pipeline.context(NAME);
-                if (ctx != null) hook.set(ctx, true);
-            });
-        }
+        channel.eventLoop().execute(() -> {
+            ChannelHandlerContext ctx = pipeline.context(NAME);
+            if (ctx != null) hook.set(ctx, true);
+        });
     }
 
     // ---- the server's mining (main thread, every tick) ------------------------------------------------------------
@@ -173,7 +160,6 @@ public final class BreakSpeed {
     /** Called every tick (Lullaby's tick job). Costs a few field reads per online player while it is on. */
     public static void tick() {
         if (!on) return;
-        boolean all = BreakSpeed.mode == ALWAYS; // always: no game mines by itself, so the server mines every block
         for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) {
             ServerPlayerGameMode mode = player.gameMode;
             try {
@@ -181,7 +167,7 @@ public final class BreakSpeed {
                 boolean destroying = DESTROYING.getBoolean(mode);
                 BlockPos pos = (BlockPos) POS.get(mode);
                 BlockState state = destroying ? player.level().getBlockStateIfLoaded(pos) : null;
-                if (state == null || !(all || CustomBlocks.serverMined(state)) || player.getAbilities().instabuild) {
+                if (state == null || player.getAbilities().instabuild) {
                     if (last != null) {
                         player.connection.send(new ClientboundBlockDestructionPacket(crackId(player), BlockPos.of(last[1]), -1));
                         MINING.remove(player);
@@ -263,7 +249,6 @@ public final class BreakSpeed {
             if (started != pos.asLong()) return;
             started = NONE;
             if (startedHeld) ctx.writeAndFlush(new ClientboundLevelEventPacket(2001, pos, state, false));
-            if (mode == ON_START) set(ctx, false);
         }
 
         @Override
@@ -272,31 +257,15 @@ public final class BreakSpeed {
                 switch (a.getAction()) {
                     case START_DESTROY_BLOCK -> {
                         started = a.getPos().asLong();
-                        if (player.getAbilities().instabuild) {
-                            startedHeld = false; // creative breaks at once in the game itself, with its own effects
-                        } else if (mode == ALWAYS) {
-                            startedHeld = true; // the game is at 0: it never breaks anything itself
-                        } else {
-                            // on_start: blocks the server must mine get 0 now (a block that breaks at once in the
-                            // game was already broken there for a moment; the server puts it back)
-                            BlockState state = stateAt(a.getPos());
-                            startedHeld = state != null && CustomBlocks.serverMined(state);
-                            set(ctx, startedHeld);
-                        }
+                        // the game is at 0: it never breaks anything itself, except in creative (at once, with its
+                        // own effects)
+                        startedHeld = !player.getAbilities().instabuild;
                     }
-                    case ABORT_DESTROY_BLOCK, STOP_DESTROY_BLOCK -> {
-                        started = NONE;
-                        if (mode == ON_START) set(ctx, false);
-                    }
+                    case ABORT_DESTROY_BLOCK, STOP_DESTROY_BLOCK -> started = NONE;
                     default -> { }
                 }
             }
             super.channelRead(ctx, msg);
-        }
-
-        private BlockState stateAt(BlockPos pos) {
-            LevelChunk chunk = player.level().getChunkIfLoaded(pos.getX() >> 4, pos.getZ() >> 4);
-            return chunk == null ? null : chunk.getBlockState(pos);
         }
 
         @Override

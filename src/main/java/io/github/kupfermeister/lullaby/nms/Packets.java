@@ -159,7 +159,7 @@ public final class Packets {
     /** The shared rest of sound{} and precise_sound{}: source, volume, pitch (divided by pitchOfLine), where, who. */
     private static void play(Fields a, Holder<SoundEvent> sound, boolean hasSeed, long seed, float pitchOfLine,
                              IntFunction<Object> slots) {
-        SoundSource source = a.choice("source", SOURCES, null);
+        SoundSource source = a.choice("source", SOURCES, SoundSource.MASTER); // missing: "master" (jft 2026-11-28)
         float volume = (float) a.number("volume", 1);
         float pitch = (float) a.number("pitch", 1) / pitchOfLine;
         // FORMAT: pos and entity both or neither
@@ -180,6 +180,32 @@ public final class Packets {
             packet = new ClientboundSoundEntityPacket(sound, source, entity, volume, pitch, seed);
         }
         send(to, List.of(packet));
+    }
+
+    /**
+     * A sound without who and where, for register_block{}'s break_sound and hit_sound: sound{}'s sound, source,
+     * volume, pitch and seed. sound null: silent (nothing is played). Its packet is built on Netty's threads.
+     */
+    public record BlockSound(Holder<SoundEvent> sound, SoundSource source, float volume, float pitch, boolean hasSeed, long seed) {
+        public static final BlockSound SILENT = new BlockSound(null, SoundSource.BLOCKS, 0, 0, false, 0);
+
+        /** Vanilla's sound packet at the block's center. Seed missing: a random one, as vanilla. */
+        public ClientboundSoundPacket at(net.minecraft.core.BlockPos pos) {
+            long s = hasSeed ? seed : java.util.concurrent.ThreadLocalRandom.current().nextLong();
+            return new ClientboundSoundPacket(sound, source, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, volume, pitch, s);
+        }
+    }
+
+    /** Reads a BlockSound table (errors name its field, like "register_block{}: break_sound: pitch ..."). Source missing: "block". */
+    public static BlockSound blockSound(Fields a) {
+        Holder<SoundEvent> sound = soundEvent(a);
+        SoundSource source = a.choice("source", SOURCES, SoundSource.BLOCKS);
+        float volume = (float) a.number("volume", 1);
+        float pitch = (float) a.number("pitch", 1);
+        boolean hasSeed = a.has("seed");
+        long seed = a.long64("seed", 0);
+        a.done();
+        return new BlockSound(sound, source, volume, pitch, hasSeed, seed);
     }
 
     /** stop_sound{}: ClientboundStopSoundPacket; no sound and no source stops every sound. */

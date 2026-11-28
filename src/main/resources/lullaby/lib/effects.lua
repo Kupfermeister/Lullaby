@@ -179,17 +179,17 @@ syntax: sound{ player = player | players = { player, ... }, sound = text | { sou
 lead: Plays a sound to one player or a list of players.
 arg: player / players | player · list of player | Who hears it. Exactly one of the two.
 arg: sound | text · table | A sound id like "entity.player.levelup", or { sound_id, range }.
-arg: source | text | Needed. Which volume slider plays it: one of vanilla's sound sources, as in /playsound ("master", "music", "ambient", ...). A wrong name gets an error that lists them all.
+arg: source? | text | Which volume slider plays it: one of vanilla's sound sources, as in /playsound ("master", "music", "ambient", ...). Default: "master". A wrong name gets an error that lists them all.
 arg: pos / entity | vec3 · entity · player · client_entity | Needed, one of the two: where it plays; entity follows that entity or player (nothing plays if it is gone). A client_entity is heard only by players whose game shows it.
 arg: volume? | number | Default 1.
 arg: pitch? | number | Default 1.
 arg: seed? | number | Picks which file of the sound plays. Random by default, as in vanilla. For one exact file use sound_seed( ).
 returns: nothing
-try: /lullaby run sound{ player = me, sound = "music.creative", source = "master", entity = me, seed = sound_seed("music.creative", "music/game/creative/aria_math") }
+try: /lullaby run sound{ player = me, sound = "music.creative", entity = me, seed = sound_seed("music.creative", "music/game/creative/aria_math") }
 expert: Thread | main thread, like every script
 expert: Cost | 3–20 µs plus 0.5–2 µs per player (guess, not measured)
 expert: Under the hood | one Lua → Java call; packet Sound or Sound Entity (play, clientbound)
-expert: Can fail | an unknown field (the error lists the ones it takes), no source or no pos/entity, an unknown source (the error lists them), fields vanilla refuses
+expert: Can fail | an unknown field (the error lists the ones it takes), no pos/entity, an unknown source (the error lists them), fields vanilla refuses
 expert: Reload | sounds already playing keep playing
 expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
 status: unconfirmed
@@ -217,13 +217,13 @@ syntax: precise_sound{ player = player | players = { player, ... }, file = text,
 lead: Plays one exact sound file, named by its path as in vanilla's sounds.json, instead of a sound id and a seed.
 arg: player / players | player · list of player | Who hears it. Exactly one of the two.
 arg: file | text | A file like "mob/skeleton/hurt1". A wrong name gets an error with close names.
-arg: source | text | Needed. Which volume slider plays it, as in sound{ }.
+arg: source? | text | Which volume slider plays it, as in sound{ }. Default: "master".
 arg: pos / entity | vec3 · entity · player · client_entity | Needed, one of the two, as in sound{ }.
 arg: volume? | number | Default 1. Multiplied by the file's own volume from sounds.json, as the game does.
 arg: pitch? | number | Default 1: the file plays at its real pitch. The game plays 0.5 to 2.
 returns: nothing
 note: Many files belong to several sounds. Lullaby picks one by a fixed rule: a sounds.json line with volume 1 and pitch 1 first, then the loudest, then the sound with the fewest files, then by name. That line's own pitch is divided out, so pitch means the file's real pitch. Under the hood it is sound{ } with that sound and the seed from sound_seed( ).
-try: /lullaby run precise_sound{ player = me, file = "mob/skeleton/hurt1", source = "master", entity = me }
+try: /lullaby run precise_sound{ player = me, file = "mob/skeleton/hurt1", entity = me }
 expert: Thread | main thread, like every script
 expert: Cost | the first call works out every seed of every sound once (well under a second, guess), then like sound{ }
 expert: Under the hood | one Lua → Java call; SoundSeeds.java picks sound and seed; packet Sound or Sound Entity (play, clientbound)
@@ -258,7 +258,7 @@ arg: file | text | One of its files, as in vanilla's sounds.json, like "ambient/
 returns: number
 note: The player's game picks the file from its own sounds.json. A resource pack that changes the sound's file list can make the player hear another file; the server can't see that. Lullaby reads Minecraft's own sounds.json for the version it is built for and works the seed out the way the game does, so a Minecraft update can't make a seed silently wrong. The seed is found once per sound and then kept.
 example:
-  sound{ player = player, sound = "music.creative", source = "master", entity = player,
+  sound{ player = player, sound = "music.creative", entity = player,
     seed = sound_seed("music.creative", "music/game/creative/aria_math") }
 expert: Thread | main thread, like every script
 expert: Cost | first time per sound 10–500 µs (it searches the seed), then 1–5 µs (guess, not measured)

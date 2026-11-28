@@ -50,6 +50,12 @@ final class BlockFunctions {
                     (int) L.toInteger(4), string(L, 5), Wire.read(L.toBuffer(6)), slots::get));
             return 1;
         });
+        // modify_block{ }: world slot, x, y, z, state number; false: chunk not loaded (nms/BlockParts.java setBlock).
+        add(lua, "block_set", L -> {
+            L.push(io.github.kupfermeister.lullaby.nms.BlockParts.setBlock(slots.get(slot(L, 1)), (int) L.toInteger(2), (int) L.toInteger(3),
+                    (int) L.toInteger(4), (int) L.toInteger(5)));
+            return 1;
+        });
         // The block fields of a state (nms/BlockFields.java): lines "name TAB kind TAB value"; and their names.
         add(lua, "block_state_fields", L -> {
             push(L, io.github.kupfermeister.lullaby.nms.BlockFields.readAll(net.minecraft.world.level.block.Block.stateById((int) L.toInteger(1))));

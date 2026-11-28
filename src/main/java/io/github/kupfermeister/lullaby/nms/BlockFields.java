@@ -354,6 +354,12 @@ public final class BlockFields {
         for (Object[] t : todo) ((Spec) t[0]).set(b, t[1]);
     }
 
+    /** Writes one field's value (as vanilla keeps it: a Float for hardness, ...) on the block, remembering the original first. */
+    static void set(Block b, String field, Object value) {
+        remember(b);
+        BY_NAME.get(field).set(b, value);
+    }
+
     /** All fields of a state for block_state: lines "name TAB kind TAB value". */
     public static String readAll(BlockState s) {
         StringJoiner out = new StringJoiner("\n");

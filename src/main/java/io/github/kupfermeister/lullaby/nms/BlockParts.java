@@ -32,7 +32,7 @@ import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 
 /**
- * Changed named entities of blocks ({@code modify_block_part{ }}): the entities register_block{ } shows at each block
+ * Changed named entities of blocks ({@code modify_entity{ }} on a block_part): the entities register_block{ } shows at each block
  * are only in the players' games, so a change is kept here per block and every game that shows the block, now or
  * later, gets it. Kept as vanilla's own entity data values (what vanilla's entity data packet carries), so a change
  * is exactly what the entity would have after the same modify_entity{ }.
@@ -90,12 +90,12 @@ public final class BlockParts {
     }
 
     /**
-     * modify_block_part{ }: changes one named part of the block at x, y, z with entity fields (as modify_entity{ }),
+     * modify_entity{ } on a block_part: changes one named part of the block at x, y, z with entity fields (as modify_entity{ }),
      * or puts it back as register_block{ } gave it (reset = true). False: chunk not loaded, or the block there has no
      * part of that name. Main thread.
      */
     public static boolean modify(Object worldKey, int x, int y, int z, String name, Object wire, IntFunction<Object> slots) {
-        Fields a = new Fields("modify_block_part{}", wire);
+        Fields a = new Fields("modify_entity{}", wire);
         boolean reset = a.bool("reset", false);
         @SuppressWarnings("unchecked")
         ServerLevel level = MinecraftServer.getServer().getLevel((ResourceKey<Level>) worldKey);
@@ -106,7 +106,7 @@ public final class BlockParts {
             // nothing to check the fields against: which fields an entity takes depends on its type
             return false;
         }
-        Entity body = Entities.create(part.type(), new Entities.Place(level, 0, 0, 0, 0, 0), "modify_block_part{}");
+        Entity body = Entities.create(part.type(), new Entities.Place(level, 0, 0, 0, 0, 0), "modify_entity{}");
         List<SynchedEntityData.DataValue<?>> now = changed(level.dimension(), pos, state.getBlock(), name);
         if (!reset) {
             body.getEntityData().assignValues(now != null ? now : part.data());
@@ -144,12 +144,32 @@ public final class BlockParts {
         setChunk(level, ck, at);
     }
 
+    /**
+     * modify_block{ }: puts the state at x, y, z as /setblock does (vanilla setBlock, flags 3: neighbors react,
+     * players get it). Another block there (not only other properties) drops the old block's part changes. False:
+     * the chunk isn't loaded (nothing loads it). Main thread.
+     */
+    public static boolean setBlock(Object worldKey, int x, int y, int z, int stateId) {
+        @SuppressWarnings("unchecked")
+        ServerLevel level = MinecraftServer.getServer().getLevel((ResourceKey<Level>) worldKey);
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState old = level == null ? null : level.getBlockStateIfLoaded(pos);
+        if (old == null) return false;
+        BlockState state = Block.stateById(stateId);
+        if (old.getBlock() != state.getBlock()) clear(level, x, y, z);
+        level.setBlock(pos, state, Block.UPDATE_ALL);
+        return true;
+    }
+
     private static void clear(org.bukkit.block.Block b) {
-        ServerLevel level = ((org.bukkit.craftbukkit.CraftWorld) b.getWorld()).getHandle();
+        clear(((org.bukkit.craftbukkit.CraftWorld) b.getWorld()).getHandle(), b.getX(), b.getY(), b.getZ());
+    }
+
+    private static void clear(ServerLevel level, int x, int y, int z) {
         ConcurrentHashMap<Long, Map<Long, Changed>> chunks = CHANGED.get(level.dimension());
-        long ck = chunkKey(b.getX() >> 4, b.getZ() >> 4);
+        long ck = chunkKey(x >> 4, z >> 4);
         Map<Long, Changed> at = chunks == null ? null : chunks.get(ck);
-        long pos = BlockPos.asLong(b.getX(), b.getY(), b.getZ());
+        long pos = BlockPos.asLong(x, y, z);
         if (at == null || !at.containsKey(pos)) return;
         Map<Long, Changed> rest = new HashMap<>(at);
         rest.remove(pos);
@@ -176,7 +196,7 @@ public final class BlockParts {
         Map<Long, Changed> at = decode(bytes);
         if (at == null) {
             // FORMAT: saved block part changes from another Minecraft version
-            Bukkit.getLogger().severe("[lullaby] changed block parts (modify_block_part{ }) in chunk " + chunk.getX() + " " + chunk.getZ()
+            Bukkit.getLogger().severe("[lullaby] changed block parts (modify_entity{ } on block_part) in chunk " + chunk.getX() + " " + chunk.getZ()
                     + " of " + chunk.getWorld().getName() + " were saved by another Minecraft version and are dropped");
             chunk.getPersistentDataContainer().remove(key);
             return;

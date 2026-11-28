@@ -95,7 +95,7 @@ words: place position block object
 syntax: block.state   block.parts   block.pos   block.world   block.location
 lead: A place in a world: a world plus a block position. Each block exists once, so == works. location.block gives one.
 field: state | block_state · nil | The block state there; nil if the chunk is not loaded.
-field: parts | list of text · nil | The names of the entities register_block{ } shows at this block (only those given a name), to change with modify_block_part{ }; nil if the chunk is not loaded.
+field: parts | table · nil | The entities register_block{ } shows at this block that have a name, by name: block.parts.pen is a block_part, which modify_entity{ } changes. An empty table if none has a name; nil if the chunk is not loaded.
 field: pos | block_pos | Its position.
 field: world | world | Its world.
 field: location | location | A location at the block's center, yaw 0, pitch 0.
@@ -321,11 +321,11 @@ arg: ignited_by_lava? | boolean | Lava sets it on fire.
 arg: note_instrument? | text | The sound of a note block on it ("harp", "bass", "bell", ...).
 arg: map_color? | number | Its color on maps: vanilla's map color id, 0 to 63.
 arg: world? | text · world | Only with id and hardness: the block's (or group's) hardness in this world only, like a lobby where nothing breaks (hardness = -1). A loaded world's name or id. Needs custom_hardness = true in the config: the server then does all mining, so only it must know the hardness (the games are told they can't mine). Other fields can't be per world: the games use them too.
-arg: entity? | blueprint · list | Entities every player who gets the block sees at it (only in their game, never real entities), shown with the block and gone with it. One blueprint: one entity at the block's center. A list: several, each a blueprint or { blueprint = , offset = vec3(...), name = text } (offset: blocks from the center, x east, y up, z south; name: to change it later with modify_block_part{ }, different for each entity of the block). Offsets and the entities' turn follow the block: offsets are given as the block faces north (blocks with a facing property; up and down tip them so the north side points that way) or stands at rotation 0 (signs, banners, heads); other blocks keep them as given. A display's own transformation turns with it.
+arg: entity? | blueprint · list | Entities every player who gets the block sees at it (only in their game, never real entities), shown with the block and gone with it. One blueprint: one entity at the block's center. A list: several, each a blueprint or { blueprint = , offset = vec3(...), name = text } (offset: blocks from the center, x east, y up, z south; name: to change it later with modify_entity{ entity = block.parts.<name>, ... }, different for each entity of the block). Offsets and the entities' turn follow the block: offsets are given as the block faces north (blocks with a facing property; up and down tip them so the north side points that way) or stands at rotation 0 (signs, banners, heads); other blocks keep them as given. A display's own transformation turns with it.
 returns: nothing
 note: Works only while scripts load (at the top of a file). Minecraft only takes new blocks at server start: a new block (or another carrier) is written into plugins/lullaby/blocks.txt and exists from the next start on (a yellow warning says so); the fields apply at once on every load. A block no script declares anymore stays as it was, so placed ones are kept; delete its line in blocks.txt and restart to remove it. A vanilla block no script changes anymore is vanilla again.
-note: Players' games work out mining speed from the block they are shown. With custom_hardness on in the config (true), every game is told it can't mine and the server mines every block as vanilla does, so a block mines at its real speed and a lagging player breaks late, never wrongly. With it off (the default), a block that would mine at another speed is a red error and its fields aren't used. A player's own step, fall and place sounds are made by their own game from the block it shows (vanilla sends them only to the others, so nothing is heard twice).
-note: Groups ("*", then "#tag" in file order) apply first, then single blocks: a field given for "stone" wins over the same field from "#base_stone_overworld" or "*". A tag means the tag as the data packs give it, before any tags field of Lullaby changes it. With custom_hardness off, blocks of a group that would then mine at another speed than the game thinks get none of the group's fields (one red error says how many). An entity on "*" or a big tag is shown at every such block in every chunk: heavy.
+note: Players' games work out mining speed from the block they are shown. With custom_hardness on in the config (true), every game is told it can't mine and the server mines every block as vanilla does, so a block mines at its real speed and a lagging player breaks late, never wrongly. With it off (the default), a block mines like what it looks like, on the server too: the appearance's hardness, requires_tool and tool tags (those some tool's rules name, like mineable/pickaxe) go onto the block, its other fields and tags stay. So register_block{ id = "short_grass", appearance = "barrier" } can't be broken in survival, like a barrier. hardness, requires_tool or tags given that this overrides are a red error naming them (the rest is still used). A player's own step, fall and place sounds are made by their own game from the block it shows (vanilla sends them only to the others, so nothing is heard twice).
+note: Groups ("*", then "#tag" in file order) apply first, then single blocks: a field given for "stone" wins over the same field from "#base_stone_overworld" or "*". A tag means the tag as the data packs give it, before any tags field of Lullaby changes it. With custom_hardness off, blocks of a group mine like what they look like (as above): a group's hardness, requires_tool or tags that this overrides are one red error saying for how many blocks. An entity on "*" or a big tag is shown at every such block in every chunk: heavy.
 example:
   register_block{
     id = "lullaby:ruby_ore",
@@ -384,7 +384,7 @@ example:
 expert: Thread | main thread, like every script
 expert: Cost | declaring: a few µs each, plus up to a few ms per load for checking all tools against changed blocks; players' games: every chunk and block update sent is checked (about 1–5 µs per chunk without changed blocks, guess, not measured)
 expert: Under the hood | new blocks are put into vanilla's block registry at plugin load and fields written into vanilla's own block fields (CustomBlocks.java, BlockFields.java); a hook in each player's connection swaps the appearance into every packet that shows a block and rebuilds the effects; server mining in BreakSpeed.java
-expert: Can fail | at load: id, carrier, appearance or particles not a block (vanilla's message), a carrier that isn't vanilla, a carrier on a vanilla block, the same id twice, a field of the wrong kind (named), used after loading; an appearance that mines differently with custom_hardness off
+expert: Can fail | at load: id, carrier, appearance or particles not a block (vanilla's message), a carrier that isn't vanilla, a carrier on a vanilla block, the same id twice, a field of the wrong kind (named), used after loading; with custom_hardness off, a hardness, requires_tool or tags the appearance overrides (the rest is used)
 expert: Reload | fields, tags, appearances and entities change at once (players get their chunks again); new blocks and carriers at the next server start
 expert: Time limit | not checked: it does no work in the game while loading
 status: unconfirmed
@@ -467,7 +467,7 @@ local BLOCK_META = {
 			local names = J.block_parts(slot_of[I.world_by_id(pos[1])], pos[2], pos[3], pos[4])
 			if names == nil then return nil end
 			local list = {}
-			for name in gmatch(names, "[^\n]+") do list[#list + 1] = name end
+			for name in gmatch(names, "[^\n]+") do list[name] = I.block_part(b, name) end
 			return list
 		end
 		if key == "pos" then return I.new_block_pos(pos[2], pos[3], pos[4]) end
@@ -638,45 +638,128 @@ SNAPSHOT.__newindex = function(s, key, value)
 end
 
 
+-- ---------------------------------------------------------------------------------------------------------------
+-- Block parts: the named entities register_block{ } shows at a block (nms/BlockParts.java). modify_entity{ } takes
+-- them (entities.lua sends a block_part here); a part has no slot of its own, like a block.
+-- ---------------------------------------------------------------------------------------------------------------
+
+local part_of = setmetatable({}, WEAK_KEYS)      -- block_part -> { block, name }
+local part_objects = setmetatable({}, WEAK_VALUES) -- "world|x|y|z|name" -> block_part
+
 --[[doc
-name: modify_block_part{ }
-kind: doing
+id: block_part
+name: block_part
+kind: type
 group: Blocks
-words: change entity display block part animate pen register_block entity name
-syntax: modify_block_part{ block = block, name = text, display_data = table, glowing = boolean, ..., reset = boolean } → boolean
-lead: Changes one named entity that register_block{ } shows at a block, for everyone who sees that block, now and later. Takes the same fields as modify_entity{ } on a client_entity (display_data, glowing, ...); only what is given changes.
-arg: block | block | The block, like event.block or location.block.
-arg: name | text | The entity's name from register_block{ }'s entity list. block.parts lists the names.
-arg: reset? | boolean | true: the entity goes back to how register_block{ } shows it (give no other fields then).
-arg: (fields)? | any | modify_entity{ }'s fields for what players see: display_data, glowing, custom_name, ...
-returns: boolean (false: the chunk isn't loaded, or the block there has no entity of that name)
-note: The change belongs to this block and is saved with its chunk: players who come later see it too. It is gone when a player breaks the block or places one there; if the block goes some other way (an explosion, a piston, a command), the change waits unused and comes back if the same block stands there again. A display's interpolation animates the change as in vanilla (give display_data's interpolation). A Minecraft update drops saved changes (a red line in the log says so).
+words: part entity display block pen register_block entity name change animate
+syntax: part.block   part.name
+lead: One named entity that register_block{ } shows at one block, from block.parts (block.parts.pen). modify_entity{ } changes it, for everyone who sees that block, now and later: the same fields as on a client_entity (display_data, glowing, custom_name, ...), plus reset = true, which puts it back to how register_block{ } shows it (give no other fields then).
+field: block | block | The block it belongs to.
+field: name | text | Its name from register_block{ }'s entity list.
+note: A change belongs to this block and is saved with its chunk: players who come later see it too. It is gone when a player breaks the block, places one there or modify_block{ } puts another block there; if the block goes some other way (an explosion, a piston, a command), the change waits unused and comes back if the same block stands there again. A display's interpolation animates the change as in vanilla (give display_data's interpolation). A Minecraft update drops saved changes (a red line in the log says so). modify_entity{ } gives back false if the chunk isn't loaded or the block there has no entity of that name.
 example:
   -- the pen on a crafting table glows after someone right-clicks the table
   on{ "PlayerInteractEvent", function(event)
     local block = event.clicked_block
     if event.action == "right_click_block" and block.state.type == "minecraft:crafting_table" then
-      modify_block_part{ block = block, name = "pen", glowing = true }
+      modify_entity{
+        entity = block.parts.pen,
+        glowing = true,
+      }
     end
   end }
-expert: Thread | main thread, like every script
-expert: Cost | 20–100 µs plus one packet per player who sees the block (guess, not measured)
+expert: Java object | none kept: the block and the name live in Lua; modify_entity{ } finds the entity each time
+expert: Stays valid | always (it is a place and a name); changing it does nothing and gives false while the block there has no entity of that name
+expert: Compare | == works: one object per block and name
+expert: Cost | modify_entity{ } on it 20–100 µs plus one packet per player who sees the block (guess, not measured)
 expert: Under the hood | BlockParts.java: the entity's data made as modify_entity{ } would make it, kept per block and saved in the chunk (lullaby:block_parts); every game showing the block gets vanilla's entity data packet
-expert: Can fail | block not a block, name not text, a field no entity has (as modify_entity{ })
 expert: Reload | changes stay; a reload that renames or removes the entity leaves its old change unused
+status: unconfirmed
+]]
+local BLOCK_PART_META = {
+	__index = function(p, key)
+		local d = part_of[p]
+		if key == "block" then return d[1] end
+		if key == "name" then return d[2] end
+		I.no_field("block_part", key, "block, name", 2)
+	end,
+	__newindex = read_only("block_part"),
+	__tostring = function(p) local d = part_of[p] return "block_part " .. d[2] .. " of " .. tostring(d[1]) end, -- FORMAT
+	__metatable = false,
+}
+I.object_meta.block_part = BLOCK_PART_META
+
+function I.block_part(block, name)
+	local pos = block_pos[block]
+	local key = pos[1] .. "|" .. pos[2] .. "|" .. pos[3] .. "|" .. pos[4] .. "|" .. name
+	local p = part_objects[key]
+	if not p then
+		p = setmetatable({}, BLOCK_PART_META)
+		part_of[p] = { block, name }
+		kind_of[p] = "block_part"
+		part_objects[key] = p
+	end
+	return p
+end
+
+-- modify_entity{ entity = a block_part, ... }: every field but entity (and target, which a part ignores like a
+-- client_entity) goes to Java, which checks them as modify_entity{ } does.
+function I.block_part_modify(a)
+	local d = part_of[a.entity]
+	local pos = block_pos[d[1]]
+	local fields = {}
+	for key, value in raw_next, a do
+		if key ~= "entity" and key ~= "target" then fields[key] = value end
+	end
+	return J.block_part_modify(slot_of[I.world_by_id(pos[1])], pos[2], pos[3], pos[4], d[2], I.wire(fields))
+end
+
+local MODIFY_BLOCK_TAKES = I.takes(0, "block", "state")
+
+--[[doc
+name: modify_block{ }
+kind: doing
+group: Blocks
+words: set place change replace setblock block state put
+syntax: modify_block{ block = block, state = block_state | text } → boolean
+lead: Puts a block state at a block, as /setblock does: neighbors react (water flows, sand falls, redstone updates), the old block's contents (a chest's items) are gone, and every player sees it at once. No event fires and nothing drops.
+arg: block | block | Where, like event.block or location.block.
+arg: state | block_state · text | What goes there, like "oak_stairs[facing=east]" or block_state("stone"). A new block of register_block{ } by its id.
+returns: boolean (false: the chunk isn't loaded, so nothing changed)
+try: /lullaby run modify_block{ block = me.location.block, state = "gold_block" }
+example:
+  -- a gold block where a player right-clicks
+  on{ "PlayerInteractEvent", function(event)
+    if event.action == "right_click_block" then
+      modify_block{
+        block = event.clicked_block,
+        state = "gold_block",
+      }
+    end
+  end }
+note: Another block there (another id) also drops the changes modify_entity{ } made to its block_parts; the same block with other properties keeps them.
+expert: Thread | main thread, like every script
+expert: Cost | 5–50 µs plus neighbor updates and one packet per player who sees the block (guess, not measured)
+expert: Under the hood | vanilla ServerLevel.setBlock with flags 3 (update neighbors, send to players), as /setblock's replace mode
+expert: Can fail | block not a block, state not a block state (vanilla's message), an unknown field
+expert: Reload | changes stay (it is the world)
 expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
 status: unconfirmed
 ]]
-function lib.modify_block_part(a)
-	-- FORMAT: modify_block_part{} without { }, block or name
-	if type(a) ~= "table" then error("modify_block_part{} needs { }: modify_block_part{ block = b, name = \"pen\", glowing = true }", 2) end
-	if kind_of[a.block] ~= "block" then error("modify_block_part{}: block must be a block, got " .. I.type_name(a.block), 2) end
-	if type(a.name) ~= "string" then error("modify_block_part{}: name must be text, got " .. I.type_name(a.name), 2) end
-	local pos = block_pos[a.block]
-	local fields = {}
-	for key, value in raw_next, a do
-		if key ~= "block" and key ~= "name" then fields[key] = value end
+function lib.modify_block(a)
+	-- FORMAT: modify_block{} without { }, block or state
+	if type(a) ~= "table" then error("modify_block{} needs { }: modify_block{ block = b, state = \"stone\" }", 2) end
+	I.only(a, "modify_block{}", MODIFY_BLOCK_TAKES, 2)
+	if kind_of[a.block] ~= "block" then error("modify_block{}: block must be a block, got " .. I.type_name(a.block), 2) end
+	local state = a.state
+	if type(state) == "string" then
+		local ok, s = pcall(lib.block_state, state)
+		if not ok then error("modify_block{}: state: " .. tostring(s), 2) end
+		state = s
 	end
-	return J.block_part_modify(slot_of[I.world_by_id(pos[1])], pos[2], pos[3], pos[4], a.name, I.wire(fields))
+	if not state_id[state] then
+		error("modify_block{}: state must be a block_state or text like \"stone\", got " .. I.type_name(state), 2)
+	end
+	local pos = block_pos[a.block]
+	return J.block_set(slot_of[I.world_by_id(pos[1])], pos[2], pos[3], pos[4], state_id[state])
 end
-

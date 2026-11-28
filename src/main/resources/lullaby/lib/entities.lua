@@ -289,9 +289,9 @@ kind: doing
 group: Entities
 words: set change modify adjust health heal hearts kill max absorption yellow golden velocity motion push launch throw knockback name nametag glow outline silent sound gravity float invulnerable god despawn persistent invisible hidden collide push fire burn freeze fall air drown ai brain aware target attack pickup angry left hand food hunger saturation exhaustion xp experience level display text hologram interpolate scale rotate
 sets: entity
-syntax: modify_entity{ entity = entity | player | client_entity, health = number, velocity = vec3, glowing = boolean, ai = boolean, food = number, display_data = table, ... }
+syntax: modify_entity{ entity = entity | player | client_entity | block_part, health = number, velocity = vec3, glowing = boolean, ai = boolean, food = number, display_data = table, ... }
 lead: Changes an entity, an online player or a client_entity. Give the entity and one or more of the fields below: the same names as the fields you read (entity.health, entity.velocity, entity.ai). Every value is checked before anything changes. A field this entity doesn't have (food on a zombie, ai on an item, display_data on a pig) is ignored, so one call can go to entities of every sort; a name no entity has (helth) is an error. Teleporting has its own action: teleport{ }. The same fields go into blueprint{ }, summon{ } and clientside_summon{ }.
-arg: entity | entity · player · client_entity | What to change. On a client_entity only what players see changes anything (ai, target and the like do nothing there; target is ignored).
+arg: entity | entity · player · client_entity · block_part | What to change. On a client_entity or a block_part (block.parts.pen: an entity register_block{ } shows at a block) only what players see changes anything (ai, target and the like do nothing there; target is ignored). A block_part also takes reset = true: back to how register_block{ } shows it.
 arg: max_health? | number | Entities with health only. Its highest health (the max_health attribute; vanilla allows 1 to 1024). Health above it drops to it. Changes before health, so both can be given at once.
 arg: health? | number | Entities with health only. Its health, kept between 0 and max_health as vanilla does; 0 kills it. It is no hit: no armor, no knockback, no red flash (hurt{ } will do that). To add some: health = entity.health + 4.
 arg: absorption? | number | Entities with health only. Yellow extra hearts in health points (4 is two hearts), 0 or more; 0 removes them. They stay until hits use them up, as with a golden apple.
@@ -346,6 +346,7 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.modify_entity(a)
+	if type(a) == "table" and kind_of[a.entity] == "block_part" then return I.block_part_modify(a) end -- blocks.lua
 	local t = entity_action("modify_entity", a, "modify_entity{ entity = mob, ai = false }")
 	local target = a.target
 	if target ~= nil and target ~= false then

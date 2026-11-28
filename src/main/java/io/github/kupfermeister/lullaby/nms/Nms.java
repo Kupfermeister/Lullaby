@@ -226,6 +226,27 @@ public final class Nms {
         return BlockStateParser.serialize(state(id));
     }
 
+    /**
+     * modify_block{ state = { id = ... } }: the state {@code to} with every property of {@code from} that its block
+     * also has (same name) and that takes the same value (by vanilla's value name); the rest stays as in {@code to}.
+     */
+    public static int blockStateCarry(int fromId, int toId) {
+        BlockState from = state(fromId), to = state(toId);
+        for (Property<?> p : from.getProperties()) {
+            Property<?> q = to.getBlock().getStateDefinition().getProperty(p.getName());
+            if (q != null) to = carry(to, q, valueName(p, from));
+        }
+        return Block.getId(to);
+    }
+
+    private static <T extends Comparable<T>> String valueName(Property<T> p, BlockState s) {
+        return p.getName(s.getValue(p));
+    }
+
+    private static <T extends Comparable<T>> BlockState carry(BlockState to, Property<T> q, String value) {
+        return q.getValue(value).map(v -> to.setValue(q, v)).orElse(to);
+    }
+
     /** The state with properties changed; changes are "name TAB value" lines (the library checked the kinds). */
     public static int blockStateWith(int id, String changes) {
         BlockState state = state(id);

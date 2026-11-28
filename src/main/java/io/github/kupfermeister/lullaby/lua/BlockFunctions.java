@@ -50,10 +50,16 @@ final class BlockFunctions {
                     (int) L.toInteger(4), string(L, 5), Wire.read(L.toBuffer(6)), slots::get));
             return 1;
         });
-        // modify_block{ }: world slot, x, y, z, state number; false: chunk not loaded (nms/BlockParts.java setBlock).
+        // modify_block{ }: world slot, x, y, z, state number, physics, the property names the script gave (one per
+        // line, "*": all); false: chunk not loaded (nms/BlockParts.java setBlock). block_state_carry: from, to state
+        // numbers, gives to with every property of from it also has (Nms.blockStateCarry).
         add(lua, "block_set", L -> {
             L.push(io.github.kupfermeister.lullaby.nms.BlockParts.setBlock(slots.get(slot(L, 1)), (int) L.toInteger(2), (int) L.toInteger(3),
-                    (int) L.toInteger(4), (int) L.toInteger(5)));
+                    (int) L.toInteger(4), (int) L.toInteger(5), L.toBoolean(6), string(L, 7)));
+            return 1;
+        });
+        add(lua, "block_state_carry", L -> {
+            L.push(Nms.blockStateCarry((int) L.toInteger(1), (int) L.toInteger(2)));
             return 1;
         });
         // The block fields of a state (nms/BlockFields.java): lines "name TAB kind TAB value"; and their names.

@@ -526,17 +526,11 @@ public final class CustomBlocks {
                 BlockState showing = shown != null ? shown : (c != null ? c.carrier : own);
                 String mismatch = mining(block.defaultBlockState(), showing, newTags.getOrDefault(block, null));
                 if (!customHardness && mismatch != null) {
-                    List<String> unused = mineLike(block, showing, c, d.fields == null ? null : new Fields("register_block{}", d.fields), newTags);
-                    if (unused == null) {
-                        problems.add(problem("error", d, id + " looks like " + Nms.blockStateText(Block.getId(showing)) + ", but " + mismatch
-                                + HARDNESS_OFF + " its fields and tags are not used and it is shown as " + (c == null ? "itself." : "its carrier.")));
-                        BlockFields.restore(block);
-                        newTags.remove(block);
-                        showing = c != null ? c.carrier : null;
-                    } else if (!unused.isEmpty()) {
-                        problems.add(problem("error", d, id + " mines like vanilla's " + BuiltInRegistries.BLOCK.getKey(showing.getBlock())
-                                + ", which it looks like: its own " + unusedText(unused) + MINES_LIKE));
-                    }
+                    problems.add(problem("error", d, id + " looks like " + Nms.blockStateText(Block.getId(showing)) + ", but " + mismatch
+                            + HARDNESS_OFF + " its fields and tags are not used and it is shown as " + (c == null ? "itself." : "its carrier.")));
+                    BlockFields.restore(block);
+                    newTags.remove(block);
+                    showing = c != null ? c.carrier : null;
                 }
                 if (showing != null && showing.getBlock() != block) look.put(block, showing);
             } catch (RuntimeException e) {
@@ -592,7 +586,7 @@ public final class CustomBlocks {
         List<TagKey<Block>> t = readTags(f);
         List<Part> at = f.has("entity") ? parts(f, slots) : null;
         Packets.BlockSound breakSound = blockSound(f, "break_sound"), hitSound = blockSound(f, "hit_sound");
-        List<String> wrong = new ArrayList<>(), overridden = new ArrayList<>(), unusedFields = new ArrayList<>();
+        List<String> wrong = new ArrayList<>();
         boolean first = true;
         for (Block b : targets) {
             BlockFields.apply(b, f); // checks every block field before writing any (the first block finds every mistake)
@@ -602,38 +596,25 @@ public final class CustomBlocks {
                 f.only(known);
                 first = false;
             }
-            if (t != null) newTags.put(b, t);
             if (!customHardness) {
                 Custom c = BY_BLOCK.get(b);
                 BlockState showing = c != null ? appearance.getOrDefault(b, c.carrier) : b.defaultBlockState();
-                if (mining(b.defaultBlockState(), showing, newTags.get(b)) != null) {
-                    List<String> unused = mineLike(b, showing, c, f, newTags);
-                    if (unused == null) {
-                        BlockFields.restore(b);
-                        newTags.remove(b);
-                        wrong.add(BuiltInRegistries.BLOCK.getKey(b).toString());
-                        continue;
-                    }
-                    if (!unused.isEmpty()) {
-                        overridden.add(BuiltInRegistries.BLOCK.getKey(b).toString());
-                        for (String u : unused) if (!unusedFields.contains(u)) unusedFields.add(u);
-                    }
+                if (mining(b.defaultBlockState(), showing, t) != null) {
+                    BlockFields.restore(b);
+                    wrong.add(BuiltInRegistries.BLOCK.getKey(b).toString());
+                    continue;
                 }
             }
             if (breakSound != null) bSounds.put(b, breakSound);
             if (hitSound != null) hSounds.put(b, hitSound);
             if (part != null) parts.put(b, part);
+            if (t != null) newTags.put(b, t);
             if (at != null) ents.put(b, at);
-        }
-        if (!overridden.isEmpty()) {
-            problems.add(problem("error", d, d.id + ": " + overridden.size() + " of its " + targets.size() + " blocks mine like what they look like ("
-                    + String.join(", ", overridden.subList(0, Math.min(5, overridden.size()))) + (overridden.size() > 5 ? ", ..." : "")
-                    + "), so for them its " + unusedText(unusedFields) + MINES_LIKE));
         }
         if (!wrong.isEmpty()) {
             problems.add(problem("error", d, d.id + ": " + wrong.size() + " of its " + targets.size() + " blocks would mine at another speed than"
                     + " the game thinks (" + String.join(", ", wrong.subList(0, Math.min(5, wrong.size()))) + (wrong.size() > 5 ? ", ..." : "")
-                    + "). custom_hardness is off in the config: until it is on, those blocks get none of its fields."));
+                    + "). §bcustom_hardness is off in the config§r: until it is on, those blocks get none of its fields."));
         }
     }
 
@@ -745,49 +726,8 @@ public final class CustomBlocks {
         throw f.wrong(field, "true, false or a sound like { sound = \"block.glass.break\" }", v);
     }
 
-    // FORMAT: register_block{} mining fields overridden by the appearance (custom_hardness off)
-    private static final String MINES_LIKE = " (its other fields are used). custom_hardness is off in the config: then the game mines a block"
-            + " by what it is shown, and the server does the same. custom_hardness = true lets it mine by its own fields.";
-
-    /** "hardness is not used", "hardness and tags are not used". */
-    private static String unusedText(List<String> fields) {
-        return String.join(" and ", fields) + (fields.size() == 1 ? " is" : " are") + " not used";
-    }
-
-    /**
-     * custom_hardness off and the game, shown {@code look}, would mine {@code block} at another speed: the server then
-     * mines the block like the look instead, so both agree. The look's original hardness and requires_tool go onto the
-     * block, and of its tags, the tool tags (the tags some item's tool rule names: read from every item, no list here)
-     * become the look's; its other fields and tags stay. Gives back which of the given fields ({@code given}, may be
-     * null) this overrides ("hardness", "requires_tool", "tags"; empty: none), or null if it still can't agree (a
-     * tool rule that names blocks one by one instead of by tag), leaving the caller to undo.
-     */
-    private static List<String> mineLike(Block block, BlockState look, Custom c, Fields given, Map<Block, List<TagKey<Block>>> newTags) {
-        Set<TagKey<Block>> toolTags = new HashSet<>();
-        for (Item item : BuiltInRegistries.ITEM) {
-            Tool tool = item.components().get(DataComponents.TOOL);
-            if (tool != null) for (Tool.Rule rule : tool.rules()) rule.blocks().unwrapKey().ifPresent(toolTags::add);
-        }
-        List<TagKey<Block>> now = newTags.containsKey(block) ? newTags.get(block)
-                : c != null ? carrierTags(c.carrier.getBlock()) : BlockFields.originalTags(block);
-        List<TagKey<Block>> tagsNew = new ArrayList<>();
-        for (TagKey<Block> t : now) if (!toolTags.contains(t)) tagsNew.add(t);
-        for (TagKey<Block> t : BlockFields.originalTags(look.getBlock())) if (toolTags.contains(t) && !tagsNew.contains(t)) tagsNew.add(t);
-        float hardness = (Float) BlockFields.original(look, "hardness");
-        boolean requiresTool = (Boolean) BlockFields.original(look, "requires_tool");
-        boolean tagsChange = !new HashSet<>(now).equals(new HashSet<>(tagsNew));
-        List<String> unused = new ArrayList<>();
-        if (given != null && given.has("hardness") && (float) given.number("hardness", 0) != hardness) unused.add("hardness");
-        if (given != null && given.has("requires_tool") && given.bool("requires_tool", false) != requiresTool) unused.add("requires_tool");
-        if (given != null && given.has("tags") && tagsChange) unused.add("tags");
-        BlockFields.set(block, "hardness", hardness);
-        BlockFields.set(block, "requires_tool", requiresTool);
-        if (tagsChange || newTags.containsKey(block)) newTags.put(block, tagsNew);
-        return mining(block.defaultBlockState(), look, tagsNew) == null ? unused : null;
-    }
-
     private static final String HARDNESS_OFF = ", so the game would mine it at another speed than the server."
-            + " custom_hardness is off in the config: until it is on or the appearance mines the same,";
+            + " §bcustom_hardness is off in the config§r: until it is on or the appearance mines the same,";
 
     private static String problem(String kind, Decl d, String message) {
         return kind + "\t" + d.file + "\t" + d.line + "\t" + message.replace('\n', ' ');

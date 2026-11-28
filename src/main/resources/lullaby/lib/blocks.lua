@@ -10,7 +10,7 @@
 local J, lib, I = ...
 
 local type, error, setmetatable, tostring, tonumber, raw_next = type, error, setmetatable, tostring, tonumber, next
-local gmatch = string.gmatch
+local gmatch, gsub, match, concat = string.gmatch, string.gsub, string.match, table.concat
 local debug_getmetatable = I.debug_getmetatable
 
 local WEAK_KEYS = { __mode = "k" }
@@ -324,8 +324,8 @@ arg: world? | text · world | Only with id and hardness: the block's (or group's
 arg: entity? | blueprint · list | Entities every player who gets the block sees at it (only in their game, never real entities), shown with the block and gone with it. One blueprint: one entity at the block's center. A list: several, each a blueprint or { blueprint = , offset = vec3(...), name = text } (offset: blocks from the center, x east, y up, z south; name: to change it later with modify_entity{ entity = block.parts.<name>, ... }, different for each entity of the block). Offsets and the entities' turn follow the block: offsets are given as the block faces north (blocks with a facing property; up and down tip them so the north side points that way) or stands at rotation 0 (signs, banners, heads); other blocks keep them as given. A display's own transformation turns with it.
 returns: nothing
 note: Works only while scripts load (at the top of a file). Minecraft only takes new blocks at server start: a new block (or another carrier) is written into plugins/lullaby/blocks.txt and exists from the next start on (a yellow warning says so); the fields apply at once on every load. A block no script declares anymore stays as it was, so placed ones are kept; delete its line in blocks.txt and restart to remove it. A vanilla block no script changes anymore is vanilla again.
-note: Players' games work out mining speed from the block they are shown. With custom_hardness on in the config (true), every game is told it can't mine and the server mines every block as vanilla does, so a block mines at its real speed and a lagging player breaks late, never wrongly. With it off (the default), a block mines like what it looks like, on the server too: the appearance's hardness, requires_tool and tool tags (those some tool's rules name, like mineable/pickaxe) go onto the block, its other fields and tags stay. So register_block{ id = "short_grass", appearance = "barrier" } can't be broken in survival, like a barrier. hardness, requires_tool or tags given that this overrides are a red error naming them (the rest is still used). A player's own step, fall and place sounds are made by their own game from the block it shows (vanilla sends them only to the others, so nothing is heard twice).
-note: Groups ("*", then "#tag" in file order) apply first, then single blocks: a field given for "stone" wins over the same field from "#base_stone_overworld" or "*". A tag means the tag as the data packs give it, before any tags field of Lullaby changes it. With custom_hardness off, blocks of a group mine like what they look like (as above): a group's hardness, requires_tool or tags that this overrides are one red error saying for how many blocks. An entity on "*" or a big tag is shown at every such block in every chunk: heavy.
+note: Players' games work out mining speed from the block they are shown. With custom_hardness on in the config (true), every game is told it can't mine and the server mines every block as vanilla does, so a block mines at its real speed and a lagging player breaks late, never wrongly. With it off (the default), a block that would mine at another speed is a red error and its fields aren't used. A player's own step, fall and place sounds are made by their own game from the block it shows (vanilla sends them only to the others, so nothing is heard twice).
+note: Groups ("*", then "#tag" in file order) apply first, then single blocks: a field given for "stone" wins over the same field from "#base_stone_overworld" or "*". A tag means the tag as the data packs give it, before any tags field of Lullaby changes it. With custom_hardness off, blocks of a group that would then mine at another speed than the game thinks get none of the group's fields (one red error says how many). An entity on "*" or a big tag is shown at every such block in every chunk: heavy.
 example:
   register_block{
     id = "lullaby:ruby_ore",
@@ -384,7 +384,7 @@ example:
 expert: Thread | main thread, like every script
 expert: Cost | declaring: a few µs each, plus up to a few ms per load for checking all tools against changed blocks; players' games: every chunk and block update sent is checked (about 1–5 µs per chunk without changed blocks, guess, not measured)
 expert: Under the hood | new blocks are put into vanilla's block registry at plugin load and fields written into vanilla's own block fields (CustomBlocks.java, BlockFields.java); a hook in each player's connection swaps the appearance into every packet that shows a block and rebuilds the effects; server mining in BreakSpeed.java
-expert: Can fail | at load: id, carrier, appearance or particles not a block (vanilla's message), a carrier that isn't vanilla, a carrier on a vanilla block, the same id twice, a field of the wrong kind (named), used after loading; with custom_hardness off, a hardness, requires_tool or tags the appearance overrides (the rest is used)
+expert: Can fail | at load: id, carrier, appearance or particles not a block (vanilla's message), a carrier that isn't vanilla, a carrier on a vanilla block, the same id twice, a field of the wrong kind (named), used after loading; an appearance that mines differently with custom_hardness off
 expert: Reload | fields, tags, appearances and entities change at once (players get their chunks again); new blocks and carriers at the next server start
 expert: Time limit | not checked: it does no work in the game while loading
 status: unconfirmed
@@ -714,17 +714,18 @@ function I.block_part_modify(a)
 	return J.block_part_modify(slot_of[I.world_by_id(pos[1])], pos[2], pos[3], pos[4], d[2], I.wire(fields))
 end
 
-local MODIFY_BLOCK_TAKES = I.takes(0, "block", "state")
+local MODIFY_BLOCK_TAKES = I.takes(0, "block", "state", "physics")
 
 --[[doc
 name: modify_block{ }
 kind: doing
 group: Blocks
-words: set place change replace setblock block state put
-syntax: modify_block{ block = block, state = block_state | text } → boolean
-lead: Puts a block state at a block, as /setblock does: neighbors react (water flows, sand falls, redstone updates), the old block's contents (a chest's items) are gone, and every player sees it at once. No event fires and nothing drops.
+words: set place change replace setblock block state put physics update keep turn
+syntax: modify_block{ block = block, state = block_state | text | { id = text, property = value, ... }, physics = boolean } → boolean
+lead: Puts a block at a place, as /setblock does: every player sees it at once, the old block's contents (a chest's items) are gone, no event fires and nothing drops.
 arg: block | block | Where, like event.block or location.block.
-arg: state | block_state · text | What goes there, like "oak_stairs[facing=east]" or block_state("stone"). A new block of register_block{ } by its id.
+arg: state | block_state · text · table | Text or a block_state replaces the whole block: "oak_slab" is a bottom oak slab whatever stood there (missing properties take their default), "oak_stairs[facing=east]" an east stair. A table changes only what it names and keeps the rest of the block there: { facing = "east" } turns it; { id = "stone_stairs" } makes an oak stair a stone stair facing the same way (every property the new block also has, with a value it takes, is kept; the others take their default); { id = "stone_stairs", half = "top" } both. A new block of register_block{ } by its id.
+arg: physics? | boolean | true: like plain /setblock: the block fits itself to its neighbors (stairs connect, fences join; properties you named stay as given) and the neighbors react (water flows in, sand falls, redstone updates, a torch with nothing to hold on to pops off). false or missing: like /setblock ... strict: it is placed exactly as given and nothing around reacts until something else updates it.
 returns: boolean (false: the chunk isn't loaded, so nothing changed)
 try: /lullaby run modify_block{ block = me.location.block, state = "gold_block" }
 example:
@@ -737,29 +738,70 @@ example:
       }
     end
   end }
+
+  -- every oak stair a player clicks becomes a stone stair, turned the same way
+  on{ "PlayerInteractEvent", function(event)
+    local block = event.clicked_block
+    if event.action == "right_click_block" and block.state.type == "minecraft:oak_stairs" then
+      modify_block{
+        block = block,
+        state = { id = "stone_stairs" },
+        physics = true,
+      }
+    end
+  end }
 note: Another block there (another id) also drops the changes modify_entity{ } made to its block_parts; the same block with other properties keeps them.
 expert: Thread | main thread, like every script
-expert: Cost | 5–50 µs plus neighbor updates and one packet per player who sees the block (guess, not measured)
-expert: Under the hood | vanilla ServerLevel.setBlock with flags 3 (update neighbors, send to players), as /setblock's replace mode
-expert: Can fail | block not a block, state not a block state (vanilla's message), an unknown field
+expert: Cost | 5–50 µs plus, with physics, the neighbors' updates, and one packet per player who sees the block (guess, not measured)
+expert: Under the hood | as vanilla's SetBlockCommand: ServerLevel.setBlock with UPDATE_CLIENTS and UPDATE_SKIP_ALL_SIDEEFFECTS (physics false, like strict); physics true: Block.updateFromNeighbourShapes, the named properties put back, setBlock with UPDATE_CLIENTS and UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS, then updateNeighboursOnBlockSet. The table form reads the state there first (Nms.blockStateCarry keeps the properties by name)
+expert: Can fail | block not a block, state not a block state or a property the block hasn't (vanilla's message), physics not true or false, an unknown field
 expert: Reload | changes stay (it is the world)
 expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
 status: unconfirmed
 ]]
 function lib.modify_block(a)
-	-- FORMAT: modify_block{} without { }, block or state
+	-- FORMAT: modify_block{} without { }, block, state or physics
 	if type(a) ~= "table" then error("modify_block{} needs { }: modify_block{ block = b, state = \"stone\" }", 2) end
 	I.only(a, "modify_block{}", MODIFY_BLOCK_TAKES, 2)
 	if kind_of[a.block] ~= "block" then error("modify_block{}: block must be a block, got " .. I.type_name(a.block), 2) end
-	local state = a.state
+	if a.physics ~= nil and type(a.physics) ~= "boolean" then
+		error("modify_block{}: physics must be true or false, got " .. I.type_name(a.physics), 2)
+	end
+	local pos = block_pos[a.block]
+	local slot = slot_of[I.world_by_id(pos[1])]
+	local state, named = a.state, "*" -- named: the properties the script gave, kept as given with physics
 	if type(state) == "string" then
 		local ok, s = pcall(lib.block_state, state)
 		if not ok then error("modify_block{}: state: " .. tostring(s), 2) end
+		named = (gsub(gsub(match(state, "%[(.*)%]") or "", "=[^,]*", ""), ",", "\n"))
 		state = s
+	elseif type(state) == "table" and debug_getmetatable(state) == nil then
+		-- the table form: the state there, with only what the table names changed
+		local now = J.block_state_at(slot, pos[2], pos[3], pos[4])
+		if not now then return false end
+		if state.id ~= nil and type(state.id) ~= "string" then
+			error("modify_block{}: state.id must be a block id like \"stone_stairs\", got " .. I.type_name(state.id), 2)
+		end
+		local base = now
+		if state.id ~= nil then
+			local ok, s = pcall(lib.block_state, state.id)
+			if not ok then error("modify_block{}: state: " .. tostring(s), 2) end
+			base = J.block_state_carry(now, state_id[s])
+		end
+		local props, names, any = {}, {}, false
+		for key, value in raw_next, state do
+			if key ~= "id" then props[key] = value; names[#names + 1] = tostring(key); any = true end
+		end
+		local s = I.block_state_by_id(base)
+		if any then
+			local ok, r = pcall(state_methods.with, s, props)
+			if not ok then error("modify_block{}: state: " .. tostring(r), 2) end
+			s = r
+		end
+		state, named = s, concat(names, "\n")
 	end
 	if not state_id[state] then
-		error("modify_block{}: state must be a block_state or text like \"stone\", got " .. I.type_name(state), 2)
+		error("modify_block{}: state must be a block_state, text like \"stone\" or a table like { facing = \"east\" }, got " .. I.type_name(state), 2)
 	end
-	local pos = block_pos[a.block]
-	return J.block_set(slot_of[I.world_by_id(pos[1])], pos[2], pos[3], pos[4], state_id[state])
+	return J.block_set(slot, pos[2], pos[3], pos[4], state_id[state], a.physics == true, named)
 end

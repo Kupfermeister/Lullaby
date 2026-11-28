@@ -20,6 +20,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
 import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
 import org.bukkit.event.EventPriority;
@@ -145,20 +146,42 @@ public final class BlockParts {
     }
 
     /**
-     * modify_block{ }: puts the state at x, y, z as /setblock does (vanilla setBlock, flags 3: neighbors react,
-     * players get it). Another block there (not only other properties) drops the old block's part changes. False:
-     * the chunk isn't loaded (nothing loads it). Main thread.
+     * modify_block{ }: puts the state at x, y, z the way vanilla's /setblock does (SetBlockCommand). physics false:
+     * as "/setblock ... strict" (players get it, nothing else reacts: no neighbor or shape updates, no onPlace).
+     * physics true: as plain /setblock: the state is first fitted to its neighbors (stairs connect), then the
+     * properties the script named ({@code named}: names one per line, "*": all) are put back as given, and the
+     * neighbors get vanilla's updates. Another block there (not only other properties) drops the old block's part
+     * changes. False: the chunk isn't loaded (nothing loads it). Main thread.
      */
-    public static boolean setBlock(Object worldKey, int x, int y, int z, int stateId) {
+    public static boolean setBlock(Object worldKey, int x, int y, int z, int stateId, boolean physics, String named) {
         @SuppressWarnings("unchecked")
         ServerLevel level = MinecraftServer.getServer().getLevel((ResourceKey<Level>) worldKey);
         BlockPos pos = new BlockPos(x, y, z);
         BlockState old = level == null ? null : level.getBlockStateIfLoaded(pos);
         if (old == null) return false;
         BlockState state = Block.stateById(stateId);
-        if (old.getBlock() != state.getBlock()) clear(level, x, y, z);
-        level.setBlock(pos, state, Block.UPDATE_ALL);
+        if (!physics) {
+            if (old.getBlock() != state.getBlock()) clear(level, x, y, z);
+            level.setBlock(pos, state, Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
+            return true;
+        }
+        BlockState shaped = state;
+        if (!named.equals("*")) {
+            shaped = Block.updateFromNeighbourShapes(state, level, pos);
+            if (shaped.isAir()) shaped = state; // as vanilla's BlockInput.place
+            for (String name : named.isEmpty() ? new String[0] : named.split("\n")) {
+                Property<?> p = state.getBlock().getStateDefinition().getProperty(name);
+                if (p != null && shaped.hasProperty(p)) shaped = copy(shaped, p, state);
+            }
+        }
+        if (old.getBlock() != shaped.getBlock()) clear(level, x, y, z);
+        level.setBlock(pos, shaped, Block.UPDATE_CLIENTS | Block.UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS);
+        level.updateNeighboursOnBlockSet(pos, old);
         return true;
+    }
+
+    private static <T extends Comparable<T>> BlockState copy(BlockState into, Property<T> p, BlockState from) {
+        return into.setValue(p, from.getValue(p));
     }
 
     private static void clear(org.bukkit.block.Block b) {

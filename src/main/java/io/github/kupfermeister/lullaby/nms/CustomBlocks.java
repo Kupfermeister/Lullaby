@@ -1188,7 +1188,12 @@ public final class CustomBlocks {
             Packet<?> out = rewrite(p, m, after);
             if (out != null) super.write(ctx, out, promise);
             else promise.setSuccess(); // dropped (particles = false): nothing goes out
-            for (Packet<?> a : after) ctx.write(a);
+            // What this hook adds (sounds, entities) goes out at once: a write alone waits for the next flush, which
+            // can be several ticks later (hit sounds came in bursts). The packet it belongs to may itself be unflushed.
+            if (!after.isEmpty()) {
+                for (Packet<?> a : after) ctx.write(a);
+                ctx.flush();
+            }
         }
 
         @SuppressWarnings("unchecked")

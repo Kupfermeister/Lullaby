@@ -489,7 +489,7 @@ public final class CustomBlocks {
                 }
                 if (d.id.equals("*") || d.id.startsWith("#")) {
                     if (!seen.add(d.id)) throw new IllegalArgumentException(d.id + " is declared twice");
-                    group(d, customHardness, slots, problems, parts, newTags, ents, bSounds, hSounds);
+                    group(d, customHardness, slots, problems, parts, newTags, ents, bSounds, hSounds, look);
                     continue;
                 }
                 Identifier key = Identifier.parse(d.id);
@@ -513,6 +513,7 @@ public final class CustomBlocks {
                     BlockState carrier = vanillaState(d.carrier, "carrier");
                     String carrierText = Nms.blockStateText(Block.getId(carrier));
                     BlockState a = d.appearance.isEmpty() ? carrier : vanillaState(d.appearance, "appearance");
+                    BlockState fromGroup = d.appearance.isEmpty() && c != null ? look.get(c.block) : null; // "*" / "#tag" appearance
                     String appearanceText = Nms.blockStateText(Block.getId(a));
                     String[] old = LEDGER.get(id);
                     if (old == null || !old[0].equals(carrierText) || !old[1].equals(appearanceText)) {
@@ -529,7 +530,7 @@ public final class CustomBlocks {
                     }
                     block = c.block;
                     own = c.carrier;
-                    shown = a;
+                    shown = fromGroup != null ? fromGroup : a;
                 }
                 if (d.fields != null) {
                     Fields f = new Fields("register_block{}", d.fields);
@@ -597,19 +598,22 @@ public final class CustomBlocks {
     /**
      * A group declaration: "*" (every block, new ones too) or "#tag" (every block in that block tag as the data packs
      * give it, before Lullaby's own tags). Its fields go onto each block; later declarations (other groups, then
-     * single blocks) write over the fields they give. No carrier or appearance: those are per block. With
+     * single blocks) write over the fields they give. An appearance shows every block of the group as that state (a
+     * single block's own appearance wins). No carrier: that is per block. With
      * custom_hardness off, blocks that would then mine at another speed than the game thinks get none of the fields,
      * and one error names how many and the first few.
      */
     private static void group(Decl d, boolean customHardness, IntFunction<Object> slots, List<String> problems,
                               Map<Block, Optional<BlockState>> parts, Map<Block, List<TagKey<Block>>> newTags,
-                              Map<Block, List<Part>> ents, Map<Block, Packets.BlockSound> bSounds, Map<Block, Packets.BlockSound> hSounds) {
-        if (!d.carrier.isEmpty() || !d.appearance.isEmpty()) {
-            throw new IllegalArgumentException(d.id + " is a group of blocks: it takes no carrier or appearance (give those per block)");
+                              Map<Block, List<Part>> ents, Map<Block, Packets.BlockSound> bSounds, Map<Block, Packets.BlockSound> hSounds,
+                              Map<Block, BlockState> look) {
+        if (!d.carrier.isEmpty()) {
+            throw new IllegalArgumentException(d.id + " is a group of blocks: it takes no carrier (give it per block)");
         }
         List<Block> targets = groupTargets(d.id);
-        if (d.fields == null || targets.isEmpty()) return;
-        Fields f = new Fields("register_block{}", d.fields);
+        BlockState groupShown = d.appearance.isEmpty() ? null : vanillaState(d.appearance, "appearance");
+        if ((d.fields == null && groupShown == null) || targets.isEmpty()) return;
+        Fields f = new Fields("register_block{}", d.fields == null ? new Wire.Table() : d.fields);
         Optional<BlockState> part = null;
         if (f.has("particles")) {
             Object v = f.raw("particles");
@@ -631,7 +635,7 @@ public final class CustomBlocks {
             }
             if (!customHardness) {
                 Custom c = BY_BLOCK.get(b);
-                BlockState showing = c != null ? appearance.getOrDefault(b, c.carrier) : b.defaultBlockState();
+                BlockState showing = groupShown != null ? groupShown : c != null ? appearance.getOrDefault(b, c.carrier) : b.defaultBlockState();
                 if (mining(b.defaultBlockState(), showing, t) != null) {
                     BlockFields.restore(b);
                     wrong.add(BuiltInRegistries.BLOCK.getKey(b).toString());
@@ -643,6 +647,7 @@ public final class CustomBlocks {
             if (part != null) parts.put(b, part);
             if (t != null) newTags.put(b, t);
             if (at != null) ents.put(b, at);
+            if (groupShown != null) look.put(b, groupShown);
         }
         if (!wrong.isEmpty()) {
             problems.add(problem("error", d, d.id + ": " + wrong.size() + " of its " + targets.size() + " blocks would mine at another speed than"
@@ -695,9 +700,6 @@ public final class CustomBlocks {
         // FORMAT: a server-wide field in register_world{ blocks = }
         if (!d.carrier.isEmpty()) throw new IllegalArgumentException(where + ": carrier is one for the whole server (give it in register_block{ })");
         boolean group = d.id.equals("*") || d.id.startsWith("#");
-        if (group && !d.appearance.isEmpty()) {
-            throw new IllegalArgumentException(d.id + " is a group of blocks: it takes no appearance (give it per block)");
-        }
         List<String> serverWide = new ArrayList<>(BlockFields.writableNames());
         serverWide.add("tags");
         for (String k : serverWide) {
@@ -731,17 +733,19 @@ public final class CustomBlocks {
             throw new IllegalArgumentException(where + ": a hardness per world needs custom_hardness = true in the config"
                     + " (then the server does all mining, so only the server must know it)");
         }
+        Set<Block> wrong = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
         if (shown != null && !customHardness) {
-            Block b = targets.get(0);
-            String mismatch = mining(b.defaultBlockState(), shown, newTags.getOrDefault(b, null));
-            if (mismatch != null) {
-                throw new IllegalArgumentException(where + " looks like " + Nms.blockStateText(Block.getId(shown)) + ", but " + mismatch
+            for (Block b : targets) {
+                String mismatch = mining(b.defaultBlockState(), shown, newTags.getOrDefault(b, null));
+                if (mismatch == null) continue;
+                if (!group) throw new IllegalArgumentException(where + " looks like " + Nms.blockStateText(Block.getId(shown)) + ", but " + mismatch
                         + HARDNESS_OFF + " it is shown as everywhere else.");
+                wrong.add(b);
             }
         }
         WorldBlocks own = wb.computeIfAbsent(Nms.worldKey(worldId), k -> new WorldBlocks());
         for (Block b : targets) {
-            if (shown != null) own.look.put(b, shown);
+            if (shown != null && !wrong.contains(b)) own.look.put(b, shown);
             if (part != null) own.parts.put(b, part);
             if (at != null) own.ents.put(b, at);
             if (breakSound != null) own.breakSounds.put(b, breakSound);
@@ -754,6 +758,13 @@ public final class CustomBlocks {
                 return a;
             });
             for (Block b : targets) for (BlockState s : b.getStateDefinition().getPossibleStates()) h[Block.getId(s)] = hardness;
+        }
+        if (!wrong.isEmpty()) {
+            List<String> names = new ArrayList<>();
+            for (Block b : wrong) if (names.size() < 5) names.add(BuiltInRegistries.BLOCK.getKey(b).toString());
+            throw new IllegalArgumentException(where + ": " + wrong.size() + " of its " + targets.size() + " blocks would mine at another speed"
+                    + " than the game thinks with that appearance (" + String.join(", ", names) + (wrong.size() > 5 ? ", ..." : "")
+                    + "). §bcustom_hardness is off in the config§r: until it is on, those blocks keep their look (its other fields apply).");
         }
         return worldId;
     }

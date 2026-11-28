@@ -215,6 +215,12 @@ public final class CustomBlocks {
     /** Block → its break or hit sound (break_sound / hit_sound), when not vanilla's. */
     private static Map<Block, Packets.BlockSound> breakSounds = Map.of(), hitSounds = Map.of();
     private static volatile Maps maps;
+    /** World → its own block fields (register_world{ blocks = }); main thread. */
+    private static Map<ResourceKey<Level>, WorldBlocks> worldBlocks = Map.of();
+    /** World → the maps built with its own fields over the server-wide ones; main thread. */
+    private static Map<ResourceKey<Level>, Maps> worldMaps = Map.of();
+    /** Loaded world → the maps its players get when not the server-wide ones (a copy: its template's); hooks read it. */
+    private static volatile Map<ResourceKey<Level>, Maps> levelMaps = Map.of();
     private static Path ledgerFile;
     private static final String NAME = "lullaby_custom_blocks"; // the hook's name in a player's network pipeline
     private static final String KEY = "lullaby"; // the extra property on disk
@@ -441,6 +447,11 @@ public final class CustomBlocks {
 
     private static final List<Decl> PENDING = new ArrayList<>();
 
+    /** A world's own declaration (register_world{ blocks = }): its fields carry world. */
+    private static boolean isWorldDecl(Decl d) {
+        return d.fields instanceof Wire.Table t && new Fields("register_block{}", t).has("world");
+    }
+
     /** One register_block{ } while scripts load (texts may be empty; fields: the wire table of block fields or null). */
     public static void addDecl(String id, String carrier, String appearance, String file, String line, Object fields) {
         PENDING.add(new Decl(id, carrier, appearance, file, line, fields));
@@ -463,14 +474,16 @@ public final class CustomBlocks {
         Map<Block, Packets.BlockSound> bSounds = new IdentityHashMap<>(), hSounds = new IdentityHashMap<>();
         Set<String> seen = new HashSet<>();
         Map<ResourceKey<Level>, float[]> wh = new HashMap<>();
+        Map<ResourceKey<Level>, WorldBlocks> wb = new HashMap<>();
         boolean ledgerChanged = false;
         // Groups first, so a more exact declaration wins over them: "*" (every block), then "#tag" (file order),
-        // then single blocks. The sort keeps file order inside each kind.
-        decls.sort(java.util.Comparator.comparingInt(d -> d.id.equals("*") ? 0 : d.id.startsWith("#") ? 1 : 2));
+        // then single blocks. The sort keeps file order inside each kind. A world's own (register_world{ blocks = })
+        // come after all server-wide ones, in the same order, so they are checked against the block as it now is.
+        decls.sort(java.util.Comparator.comparingInt(d -> (isWorldDecl(d) ? 3 : 0) + (d.id.equals("*") ? 0 : d.id.startsWith("#") ? 1 : 2)));
         for (Decl d : decls) {
             try {
-                if (d.fields instanceof Wire.Table t && new Fields("register_block{}", t).has("world")) {
-                    String worldId = worldDecl(d, customHardness, wh);
+                if (isWorldDecl(d)) {
+                    String worldId = worldDecl(d, customHardness, slots, wh, wb, newTags);
                     if (!seen.add(d.id + " in " + worldId)) throw new IllegalArgumentException(d.id + " in " + worldId + " is declared twice");
                     continue;
                 }
@@ -566,7 +579,8 @@ public final class CustomBlocks {
         }
         for (Custom c : BY_ID.values()) look.putIfAbsent(c.block, c.carrier); // a new block is always shown as something vanilla
         if (ledgerChanged) writeLedger(problems);
-        boolean changed = !look.equals(appearance) || !ents.equals(entities);
+        boolean changed = !look.equals(appearance) || !ents.equals(entities) || !wb.equals(worldBlocks);
+        worldBlocks = Map.copyOf(wb);
         appearance = look;
         particles = parts;
         tags = newTags;
@@ -653,28 +667,47 @@ public final class CustomBlocks {
         return targets;
     }
 
+    /** One world's own register_block{ } fields (register_world{ blocks = }), over the server-wide ones. */
+    private record WorldBlocks(Map<Block, BlockState> look, Map<Block, Optional<BlockState>> parts, Map<Block, List<Part>> ents,
+                               Map<Block, Packets.BlockSound> breakSounds, Map<Block, Packets.BlockSound> hitSounds) {
+        WorldBlocks() {
+            this(new IdentityHashMap<>(), new IdentityHashMap<>(), new IdentityHashMap<>(), new IdentityHashMap<>(), new IdentityHashMap<>());
+        }
+    }
+
+    /** The fields register_world{ blocks = } takes: what is sent to the games or worked out by Lullaby itself, so it can differ per world. */
+    private static final List<String> WORLD_FIELDS = List.of("world", "particles", "entity", "break_sound", "hit_sound", "hardness");
+
     /**
-     * register_world{ blocks = { [id] = { hardness = } } } (sent as a register_block{ } with world): the hardness of a block or group in one world only. Only the server
-     * uses it (its mining, with custom_hardness on: the games are told they can't mine), so no other field can be
-     * per world. Gives back the world's id.
+     * register_world{ blocks = { [id] = { ... } } } (sent as a register_block{ } with world): a block or group in one
+     * world only. Takes what Lullaby puts into the packets of the players in that world (appearance, particles,
+     * break_sound, hit_sound, entity) and the hardness (only the server uses it: its mining, with custom_hardness on).
+     * Vanilla's block fields and tags are one value in the game's block for every world, so they stay in
+     * register_block{ }. Gives back the world's id.
      */
-    private static String worldDecl(Decl d, boolean customHardness, Map<ResourceKey<Level>, float[]> wh) {
+    private static String worldDecl(Decl d, boolean customHardness, IntFunction<Object> slots,
+                                    Map<ResourceKey<Level>, float[]> wh, Map<ResourceKey<Level>, WorldBlocks> wb,
+                                    Map<Block, List<TagKey<Block>>> newTags) {
         Fields f = new Fields("register_block{}", d.fields);
         Object w = f.raw("world");
         String worldId = Worlds.fullId("register_world{}", "id", w instanceof String s ? s : null);
-        if (!d.carrier.isEmpty() || !d.appearance.isEmpty()) {
-            throw new IllegalArgumentException("register_world{} blocks: only hardness can differ per world (no carrier or appearance)");
+        String where = d.id + " in " + worldId;
+        // FORMAT: a server-wide field in register_world{ blocks = }
+        if (!d.carrier.isEmpty()) throw new IllegalArgumentException(where + ": carrier is one for the whole server (give it in register_block{ })");
+        boolean group = d.id.equals("*") || d.id.startsWith("#");
+        if (group && !d.appearance.isEmpty()) {
+            throw new IllegalArgumentException(d.id + " is a group of blocks: it takes no appearance (give it per block)");
         }
-        f.required("hardness", "a number");
-        float hardness = (float) f.number("hardness", 0);
-        // FORMAT: per-world register_block{} with other fields
-        f.only(List.of("world", "hardness"));
-        if (!customHardness) {
-            throw new IllegalArgumentException(d.id + " in " + worldId + ": a hardness per world needs custom_hardness = true in the config"
-                    + " (then the server does all mining, so only the server must know it)");
+        List<String> serverWide = new ArrayList<>(BlockFields.writableNames());
+        serverWide.add("tags");
+        for (String k : serverWide) {
+            if (!WORLD_FIELDS.contains(k) && f.has(k)) {
+                throw new IllegalArgumentException(where + ": " + k + " is one value for the whole server, kept in the game's block itself"
+                        + " (set it in register_block{ }); per world: appearance, particles, break_sound, hit_sound, entity, hardness");
+            }
         }
         List<Block> targets;
-        if (d.id.equals("*") || d.id.startsWith("#")) {
+        if (group) {
             targets = groupTargets(d.id);
         } else {
             Identifier key = Identifier.parse(d.id);
@@ -682,12 +715,46 @@ public final class CustomBlocks {
             if (b == null) throw new IllegalArgumentException(d.id + " is no block yet (a new block exists after the next server start)");
             targets = List.of(b);
         }
-        float[] h = wh.computeIfAbsent(Nms.worldKey(worldId), k -> {
-            float[] a = new float[Block.BLOCK_STATE_REGISTRY.size()];
-            java.util.Arrays.fill(a, Float.NaN);
-            return a;
-        });
-        for (Block b : targets) for (BlockState s : b.getStateDefinition().getPossibleStates()) h[Block.getId(s)] = hardness;
+        BlockState shown = d.appearance.isEmpty() ? null : vanillaState(d.appearance, "appearance");
+        Optional<BlockState> part = null;
+        if (f.has("particles")) {
+            Object v = f.raw("particles");
+            part = Boolean.FALSE.equals(v) ? Optional.empty()
+                    : Optional.of(vanillaState(v instanceof String s ? s : String.valueOf(v), "particles"));
+        }
+        List<Part> at = f.has("entity") ? parts(f, slots) : null;
+        Packets.BlockSound breakSound = blockSound(f, "break_sound"), hitSound = blockSound(f, "hit_sound");
+        boolean hasHardness = f.has("hardness");
+        float hardness = (float) f.number("hardness", 0);
+        f.only(WORLD_FIELDS);
+        if (hasHardness && !customHardness) {
+            throw new IllegalArgumentException(where + ": a hardness per world needs custom_hardness = true in the config"
+                    + " (then the server does all mining, so only the server must know it)");
+        }
+        if (shown != null && !customHardness) {
+            Block b = targets.get(0);
+            String mismatch = mining(b.defaultBlockState(), shown, newTags.getOrDefault(b, null));
+            if (mismatch != null) {
+                throw new IllegalArgumentException(where + " looks like " + Nms.blockStateText(Block.getId(shown)) + ", but " + mismatch
+                        + HARDNESS_OFF + " it is shown as everywhere else.");
+            }
+        }
+        WorldBlocks own = wb.computeIfAbsent(Nms.worldKey(worldId), k -> new WorldBlocks());
+        for (Block b : targets) {
+            if (shown != null) own.look.put(b, shown);
+            if (part != null) own.parts.put(b, part);
+            if (at != null) own.ents.put(b, at);
+            if (breakSound != null) own.breakSounds.put(b, breakSound);
+            if (hitSound != null) own.hitSounds.put(b, hitSound);
+        }
+        if (hasHardness) {
+            float[] h = wh.computeIfAbsent(Nms.worldKey(worldId), k -> {
+                float[] a = new float[Block.BLOCK_STATE_REGISTRY.size()];
+                java.util.Arrays.fill(a, Float.NaN);
+                return a;
+            });
+            for (Block b : targets) for (BlockState s : b.getStateDefinition().getPossibleStates()) h[Block.getId(s)] = hardness;
+        }
         return worldId;
     }
     /** Lullaby's own register_block{ } fields (not vanilla block fields, see BlockFields). */
@@ -801,6 +868,55 @@ public final class CustomBlocks {
      * its entities, turned with the state's facing or rotation.
      */
     private static void buildMaps() {
+        maps = buildMaps(appearance, particles, entities, breakSounds, hitSounds);
+        Map<ResourceKey<Level>, Maps> own = new HashMap<>();
+        for (Map.Entry<ResourceKey<Level>, WorldBlocks> e : worldBlocks.entrySet()) {
+            WorldBlocks w = e.getValue();
+            own.put(e.getKey(), buildMaps(over(appearance, w.look), over(particles, w.parts), over(entities, w.ents),
+                    over(breakSounds, w.breakSounds), over(hitSounds, w.hitSounds)));
+        }
+        worldMaps = Map.copyOf(own);
+        resolveLevelMaps();
+    }
+
+    /** The server-wide map with one world's entries over it. */
+    private static <V> Map<Block, V> over(Map<Block, V> all, Map<Block, V> world) {
+        if (world.isEmpty()) return all;
+        Map<Block, V> out = new IdentityHashMap<>(all);
+        out.putAll(world);
+        return out;
+    }
+
+    /**
+     * Which maps each loaded world's players get: its own (register_world{ blocks = }), a copy its template's, else
+     * none (the server-wide ones). Worked out on the main thread (a copy's template is read from its folder), at
+     * each load and when a world loads, so the players' hooks only look it up.
+     */
+    private static void resolveLevelMaps() {
+        Map<ResourceKey<Level>, Maps> out = new HashMap<>();
+        if (!worldMaps.isEmpty() && MinecraftServer.getServer() != null) {
+            for (ServerLevel level : MinecraftServer.getServer().getAllLevels()) {
+                Maps m = worldMaps.get(level.dimension());
+                if (m == null && WorldRules.instance != null) {
+                    String id = level.dimension().identifier().toString(), ruled = WorldRules.instance.ruleWorld(id);
+                    if (!ruled.equals(id)) m = worldMaps.get(Nms.worldKey(ruled));
+                }
+                if (m != null) out.put(level.dimension(), m);
+            }
+        }
+        levelMaps = Map.copyOf(out);
+    }
+
+    /** The maps for a player's game: those of the world the player is in. */
+    private static Maps mapsFor(ServerPlayer player) {
+        Map<ResourceKey<Level>, Maps> l = levelMaps;
+        if (l.isEmpty()) return maps;
+        return l.getOrDefault(player.level().dimension(), maps);
+    }
+
+    private static Maps buildMaps(Map<Block, BlockState> appearance, Map<Block, Optional<BlockState>> particles,
+                                  Map<Block, List<Part>> entities, Map<Block, Packets.BlockSound> breakSounds,
+                                  Map<Block, Packets.BlockSound> hitSounds) {
         int size = Block.BLOCK_STATE_REGISTRY.size();
         int[] look = new int[size], effect = new int[size];
         boolean[] noHit = new boolean[size];
@@ -831,7 +947,7 @@ public final class CustomBlocks {
                 attach[id] = at == null ? null : placed(at, s);
             }
         }
-        maps = new Maps(look, effect, noHit, breakSound, hitSound, attach);
+        return new Maps(look, effect, noHit, breakSound, hitSound, attach);
     }
 
     /**
@@ -916,6 +1032,9 @@ public final class CustomBlocks {
             if (e instanceof PlayerJoinEvent join) hook(((org.bukkit.craftbukkit.entity.CraftPlayer) join.getPlayer()).getHandle());
         }, plugin);
         Bukkit.getPluginManager().registerEvent(ServerResourcesReloadedEvent.class, LISTENER, EventPriority.MONITOR, (l, e) -> applyTags(), plugin);
+        // a world loaded later (load_world{ }, copy_world{ }) gets its own or its template's register_world{ blocks = }
+        Bukkit.getPluginManager().registerEvent(org.bukkit.event.world.WorldLoadEvent.class, LISTENER, EventPriority.LOWEST,
+                (l, e) -> resolveLevelMaps(), plugin);
         for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) hook(player);
     }
 
@@ -1060,7 +1179,7 @@ public final class CustomBlocks {
 
         @Override
         public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
-            Maps m = maps;
+            Maps m = maps == null ? null : mapsFor(player);
             if (m == null || !(msg instanceof Packet<?> p)) {
                 super.write(ctx, msg, promise);
                 return;

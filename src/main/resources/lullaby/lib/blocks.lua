@@ -290,7 +290,7 @@ local REGISTER_BLOCK_TAKES = I.takes(0, "id", "carrier", "appearance", "particle
 local function state_text(v, key)
 	if v == nil then return "" end
 	local ok, s = pcall(lib.block_state, v)
-	if not ok then error("register_block{}: " .. key .. ": " .. tostring(s), 3) end
+	if not ok then error("register_block{}: " .. key .. ": " .. tostring(s), 4) end
 	return tostring(s)
 end
 
@@ -401,10 +401,18 @@ function lib.register_block(a)
 	if type(a.id) ~= "string" then
 		error("register_block{}: id must be text like \"lullaby:ruby_ore\", \"stone\", \"#stairs\" or \"*\", got " .. I.type_name(a.id), 2)
 	end
+	local info = debug_getinfo(2, "Sl")
+	I.block_decl(a.id, a, info.source:sub(2), tostring(info.currentline), nil)
+end
+
+-- One block declaration to Java (register_block{ } and register_world{ blocks = }, which gives world: that world's
+-- own appearance, particles, sounds, entity and hardness). Errors point at the caller's caller (level 3).
+function I.block_decl(id, a, file, line, world)
 	local fields, any = {}, false
 	for key, value in raw_next, a do
 		if key ~= "id" and key ~= "carrier" and key ~= "appearance" then fields[key] = value; any = true end
 	end
+	if world then fields.world = world; any = true end
 	if a.particles ~= nil and a.particles ~= false then fields.particles = state_text(a.particles, "particles") end
 	if a.entity ~= nil then
 		-- Java gets a list of { blueprint = its fields, offset = vec3 or nil, name = text or nil } (Java checks them).
@@ -422,22 +430,21 @@ function lib.register_block(a)
 				elseif type(e) == "table" and debug_getmetatable(e) == nil and I.blueprint_fields(e.blueprint) then
 					for k in raw_next, e do
 						if k ~= "blueprint" and k ~= "offset" and k ~= "name" then
-							error("register_block{}: entity[" .. i .. "] takes blueprint, offset and name, got " .. tostring(k), 2)
+							error("register_block{}: entity[" .. i .. "] takes blueprint, offset and name, got " .. tostring(k), 3)
 						end
 					end
 					list[i] = { blueprint = I.blueprint_fields(e.blueprint), offset = e.offset, name = e.name }
 				else
-					error("register_block{}: entity[" .. i .. "] must be a blueprint or { blueprint = , offset = }, got " .. I.type_name(e), 2)
+					error("register_block{}: entity[" .. i .. "] must be a blueprint or { blueprint = , offset = }, got " .. I.type_name(e), 3)
 				end
 			end
 		else
-			error("register_block{}: entity must be " .. need .. ", got " .. I.type_name(a.entity), 2)
+			error("register_block{}: entity must be " .. need .. ", got " .. I.type_name(a.entity), 3)
 		end
 		fields.entity = list
 	end
-	local info = debug_getinfo(2, "Sl")
-	J.block_decl((a.id:gsub("[\t\n]", " ")), state_text(a.carrier, "carrier"), state_text(a.appearance, "appearance"),
-		info.source:sub(2), tostring(info.currentline), any and I.wire(fields) or nil)
+	J.block_decl((id:gsub("[\t\n]", " ")), state_text(a.carrier, "carrier"), state_text(a.appearance, "appearance"),
+		file, line, any and I.wire(fields) or nil)
 end
 
 function I.blocks_begin()

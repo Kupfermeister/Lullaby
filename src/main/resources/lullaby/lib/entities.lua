@@ -429,6 +429,10 @@ local bp_fields = setmetatable({}, WEAK_KEYS) -- blueprint -> { type = , field =
 local BP_KNOWN = { type = true }
 for i = 1, #BLUEPRINT_FIELDS do BP_KNOWN[BLUEPRINT_FIELDS[i]] = true end
 local BP_HAS = "type, " .. concat(BLUEPRINT_FIELDS, ", ")
+-- A blueprint's fields (blocks.lua: register_block{ entity = b } sends them to Java). nil for anything else.
+function I.blueprint_fields(b)
+	return bp_fields[b]
+end
 
 -- A copy that can't change the original: plain tables and components are copied deeply, item stacks copied; values
 -- (vec3, quaternion, block_state, ...) can't change anyway and stay as they are.

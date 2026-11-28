@@ -5,53 +5,69 @@ import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.ChannelPromise;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.HandlerNames;
-import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundBlockDestructionPacket;
+import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundLevelEventPacket;
 import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
-import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerPlayerGameMode;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
-import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import org.bukkit.Bukkit;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
-import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.Plugin;
 
 /**
- * TEST (config {@code custom_hardness}): the groundwork for custom block hardness. A player's game works out how fast
- * it mines a block by itself, from its own copy of the {@code minecraft:block_break_speed} attribute. Here that copy is
- * held at 0 ("can't mine anything") and only gets the player's real value back the moment they start hitting a block;
- * when they stop or give up, it goes back to 0. Later the value sent on "start hitting" will be the ratio between a
- * custom block's hardness and the hardness of the block it looks like, so the game mines it at its real speed.
+ * Server-side mining (config {@code custom_hardness}) for blocks the players' games would mine wrongly: where a
+ * block's appearance has another hardness, tool, sound or particles than the block really has
+ * ({@link CustomBlocks#serverMined}). A game works out mining speed and makes its own break effects from its own copy
+ * of the {@code minecraft:block_break_speed} attribute and the block it is shown, so for these blocks it must not mine
+ * at all, and the server does it the vanilla way.
  *
- * <p>Only the player's game is lied to: the server's own attribute never changes, and the server still checks every
- * break with the real value (so this can't make anything breakable that isn't). Blocks the server breaks at once
- * (flowers, or anything with a fast enough tool) keep 0: the server breaks them alone and the breaker gets vanilla's
- * break effects from here, once.
+ * <ul>
+ * <li><b>The game's break speed.</b> While the player looks at such a block, the game's copy of the attribute is 0
+ * ("can't mine"); looking at any other block gives the real value back, so every other block is mined exactly as in
+ * vanilla. Where the player looks is worked out from their movement packets (vanilla's own block hit test: the
+ * block shapes along the look, up to their block reach), so the value is right before they click. Only the game is
+ * told this: the server's own attribute never changes.</li>
+ * <li><b>The server mines.</b> Vanilla's server already follows the mining (from "start digging" on) and sends the
+ * hit effects; it only waits for the game's "done", which never comes at 0. So every tick, for each player mining such
+ * a block, the progress is worked out as vanilla's server does (getDestroyProgress × ticks, the real hardness, tool,
+ * effects, enchantments; hardness 0 breaks at once, -1 never), the player gets vanilla's crack stages (other players
+ * already get them from vanilla), and at 1 vanilla breaks the block (events, drops, tool damage as always).</li>
+ * <li><b>Break effects.</b> Vanilla sends them to everyone but the breaker (whose game normally plays them), so the
+ * breaker gets them here; {@link CustomBlocks} rebuilds them from the real block.</li>
+ * </ul>
  *
- * <p>How: one hook per player in the network pipeline, right before vanilla's Connection. Incoming, it watches the
- * "start / stop / abort digging" packets and answers at once on Netty's thread (no wait for the main thread, which
- * could be up to a tick). Outgoing, while the value is held at 0 it rewrites the server's own attribute packets for
- * this player (vanilla sends them when the value changes, e.g. Haste), remembering the real value they carried, and
- * sends 0 again after each respawn (the game makes a new player then). All of a hook's fields are used only on that
- * player's Netty thread (reads and writes of one connection run on its one thread).
+ * <p>Threads: the hook reads packets on its player's Netty thread (it reads blocks from loaded chunks without loading
+ * anything); the mining tick and the break event run on the main thread and hand the hook its work through its
+ * channel's thread.
  */
 public final class BreakSpeed {
 
@@ -68,7 +84,21 @@ public final class BreakSpeed {
     private BreakSpeed() {
     }
 
-    /** Config {@code custom_hardness}: turns the test on or off. Main thread; calling it again changes nothing. */
+    // vanilla's mining state in ServerPlayerGameMode (private fields; read every tick for players mining)
+    private static final Field DESTROYING = field("isDestroyingBlock"), POS = field("destroyPos"), START = field("destroyProgressStart"),
+            TICKS = field("gameTicks");
+
+    private static Field field(String name) {
+        try {
+            Field f = ServerPlayerGameMode.class.getDeclaredField(name);
+            f.setAccessible(true);
+            return f;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Lullaby bug: vanilla's mining field " + name + " is gone on this version", e);
+        }
+    }
+
+    /** Config {@code custom_hardness}: turns it on or off. Main thread; calling it again changes nothing. */
     public static void configure(Plugin plugin, boolean enable) {
         if (enable == on) return;
         if (!enable) {
@@ -79,8 +109,7 @@ public final class BreakSpeed {
         Bukkit.getPluginManager().registerEvent(PlayerJoinEvent.class, JOINS, EventPriority.LOWEST, (listener, e) -> {
             if (e instanceof PlayerJoinEvent join) hook(((org.bukkit.craftbukkit.entity.CraftPlayer) join.getPlayer()).getHandle());
         }, plugin);
-        // An instant break the game didn't do itself (see Hook.started): vanilla sends the break effects to everyone
-        // but the breaker (whose game normally plays them itself), so the breaker gets them here.
+        // A break the game didn't do itself: vanilla sends the break effects to everyone but the breaker.
         Bukkit.getPluginManager().registerEvent(BlockBreakEvent.class, JOINS, EventPriority.MONITOR, (listener, e) -> {
             if (!(e instanceof BlockBreakEvent b)) return;
             ServerPlayer player = ((org.bukkit.craftbukkit.entity.CraftPlayer) b.getPlayer()).getHandle();
@@ -100,6 +129,7 @@ public final class BreakSpeed {
         if (!on) return;
         on = false;
         HandlerList.unregisterAll(JOINS);
+        MINING.clear();
         for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) {
             Channel channel = player.connection.connection.channel;
             if (channel == null) continue;
@@ -120,17 +150,65 @@ public final class BreakSpeed {
         if (pipeline.get(NAME) != null || pipeline.get(HandlerNames.PACKET_HANDLER) == null) return;
         AttributeInstance real = player.getAttribute(Attributes.BLOCK_BREAK_SPEED);
         if (real == null) return;
-        Hook hook = new Hook(player, copy(real.getBaseValue(), real.getModifiers()));
         try {
-            pipeline.addBefore(HandlerNames.PACKET_HANDLER, NAME, hook);
+            pipeline.addBefore(HandlerNames.PACKET_HANDLER, NAME, new Hook(player, copy(real.getBaseValue(), real.getModifiers())));
         } catch (NoSuchElementException | IllegalArgumentException ignored) {
-            return; // the connection closed in between
+            // the connection closed in between
         }
-        channel.eventLoop().execute(() -> {
-            ChannelHandlerContext ctx = pipeline.context(NAME);
-            if (ctx != null) hook.hold(ctx);
-        });
     }
+
+    // ---- the server's mining (main thread, every tick) ------------------------------------------------------------
+
+    /** Per player mining a server-mined block: the crack stage it was sent last (-1: none) and where. */
+    private static final Map<ServerPlayer, long[]> MINING = new IdentityHashMap<>();
+
+    /** Called every tick (Lullaby's tick job). Costs a few field reads per online player while it is on. */
+    public static void tick() {
+        if (!on) return;
+        for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) {
+            ServerPlayerGameMode mode = player.gameMode;
+            try {
+                long[] last = MINING.get(player);
+                boolean destroying = DESTROYING.getBoolean(mode);
+                BlockPos pos = (BlockPos) POS.get(mode);
+                BlockState state = destroying ? player.level().getBlockStateIfLoaded(pos) : null;
+                if (state == null || !CustomBlocks.serverMined(state) || player.getAbilities().instabuild) {
+                    if (last != null) {
+                        player.connection.send(new ClientboundBlockDestructionPacket(crackId(player), BlockPos.of(last[1]), -1));
+                        MINING.remove(player);
+                    }
+                    continue;
+                }
+                int ticks = TICKS.getInt(mode) - START.getInt(mode);
+                float progress = state.getDestroyProgress(player, player.level(), pos) * (ticks + 1);
+                if (progress >= 1.0F) {
+                    DESTROYING.setBoolean(mode, false);
+                    player.connection.send(new ClientboundBlockDestructionPacket(crackId(player), pos, -1));
+                    MINING.remove(player);
+                    if (!mode.destroyBlock(pos)) player.connection.send(new ClientboundBlockUpdatePacket(pos, player.level().getBlockState(pos)));
+                    continue;
+                }
+                int stage = Math.min(9, (int) (progress * 10.0F));
+                if (last == null || last[0] != stage || last[1] != pos.asLong()) {
+                    player.connection.send(new ClientboundBlockDestructionPacket(crackId(player), pos, stage));
+                    MINING.put(player, new long[] {stage, pos.asLong()});
+                }
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        MINING.keySet().removeIf(ServerPlayer::hasDisconnected);
+    }
+
+    /**
+     * The crack overlay's number for the breaker's own game: not their entity number, which their game uses for its
+     * own (empty, at 0) progress and would overwrite.
+     */
+    private static int crackId(ServerPlayer player) {
+        return Integer.MIN_VALUE + player.getId();
+    }
+
+    // ---- the hook ---------------------------------------------------------------------------------------------
 
     /** A standalone copy of the attribute (not the player's own), for building packets on Netty's thread. */
     private static AttributeInstance copy(double base, Iterable<AttributeModifier> modifiers) {
@@ -151,14 +229,8 @@ public final class BreakSpeed {
         private final ServerPlayer player;
         private final int id; // the player's entity number (stays the same on respawn)
         private AttributeInstance real; // the player's real value, as the server last sent it
-        private boolean held = true; // the game has 0 right now
-        /**
-         * The block the player is hitting (packed position), or NONE after a stop or abort; and whether their game
-         * had 0 when they started. An instant break comes with no "stop", so {@link #broken} ends it: if the game had
-         * 0, it can't have broken the block itself and played no break effects, so it gets them; if it already had
-         * the real value (breaking fast in a row), it broke the block itself, with its effects, so they are not sent
-         * twice. Either way the game is back at 0 after.
-         */
+        private boolean held; // the game has 0 right now
+        /** The block being hit (packed position) or NONE; and whether the game had 0 then (so it can't break it itself). */
         private long started = NONE;
         private boolean startedHeld;
 
@@ -168,75 +240,73 @@ public final class BreakSpeed {
             this.real = real;
         }
 
-        /** Sends 0 (also the first time). ctx: this hook's place, so the packet skips this hook's own write. */
-        void hold(ChannelHandlerContext ctx) {
-            held = true;
-            send(ctx, copy(0, List.of()));
+        private void set(ChannelHandlerContext ctx, boolean hold) {
+            if (hold == held) return;
+            held = hold;
+            ctx.writeAndFlush(new ClientboundUpdateAttributesPacket(id, List.of(hold ? copy(0, List.of()) : real)));
         }
 
         /**
-         * The server broke a block for this player (Netty's thread, sent from the main thread's break event). If it
-         * is the one being hit and no "stop" came, the break was instant (see {@link #started}): vanilla's break
-         * effects (event 2001: particles and sound of that state) go to this player if their game had 0, and the
-         * game is back at 0.
+         * The server broke a block for this player (sent from the main thread's break event). If no "done" came from
+         * the game (it had 0, or the server broke it at once), the game played no break effects: they come from here.
          */
         void broken(ChannelHandlerContext ctx, BlockPos pos, int state) {
             if (started != pos.asLong()) return;
             started = NONE;
-            if (startedHeld) ctx.write(new ClientboundLevelEventPacket(2001, pos, state, false));
-            if (!held) hold(ctx);
-            else ctx.flush();
-        }
-
-        void release(ChannelHandlerContext ctx) {
-            held = false;
-            send(ctx, real);
-        }
-
-        private void send(ChannelHandlerContext ctx, AttributeInstance value) {
-            ctx.writeAndFlush(new ClientboundUpdateAttributesPacket(id, List.of(value)));
+            if (startedHeld) ctx.writeAndFlush(new ClientboundLevelEventPacket(2001, pos, state, false));
         }
 
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-            if (msg instanceof ServerboundPlayerActionPacket a) {
-                switch (a.getAction()) {
-                    case START_DESTROY_BLOCK -> {
-                        started = a.getPos().asLong();
-                        // Creative breaks at once in the game itself, with its own effects, whatever the value.
-                        if (player.getAbilities().instabuild) {
-                            startedHeld = false;
-                        } else if (instant(a.getPos())) {
-                            // The server breaks it right on this packet. The game stays at 0, so only the server
-                            // breaks it and the effects come once, from broken(). (Releasing here raced: the game
-                            // could break it itself a tick later and play the effects a second time.)
-                            startedHeld = held;
-                        } else {
-                            startedHeld = false; // the server waits for the game's "stop": the game plays the effects
-                            if (held) release(ctx);
-                        }
-                    }
-                    case ABORT_DESTROY_BLOCK, STOP_DESTROY_BLOCK -> {
-                        started = NONE;
-                        if (!held) hold(ctx);
-                    }
-                    default -> { }
+            switch (msg) {
+                case ServerboundMovePlayerPacket mv when mv.hasRotation() -> {
+                    BlockState aimed = aim(mv.getX(player.getX()), mv.getY(player.getY()), mv.getZ(player.getZ()), mv.getYRot(0), mv.getXRot(0));
+                    set(ctx, aimed != null && CustomBlocks.serverMined(aimed) && !player.getAbilities().instabuild);
                 }
+                case ServerboundPlayerActionPacket a when a.getAction() == ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK -> {
+                    started = a.getPos().asLong();
+                    BlockState state = stateAt(a.getPos());
+                    if (player.getAbilities().instabuild || state == null) {
+                        startedHeld = false; // creative breaks at once in the game itself, with its own effects
+                    } else if (CustomBlocks.serverMined(state)) {
+                        set(ctx, true); // normally already 0 from the look; if the click was faster, from now on
+                        startedHeld = true;
+                    } else if (held && state.getDestroyProgress(player, chunkAt(a.getPos()), a.getPos()) >= 1.0F) {
+                        startedHeld = true; // the server breaks it on this packet; the game, at 0, can't: effects come once
+                    } else {
+                        startedHeld = false;
+                        set(ctx, false);
+                    }
+                }
+                case ServerboundPlayerActionPacket a when a.getAction() == ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK
+                        || a.getAction() == ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK -> started = NONE;
+                default -> { }
             }
             super.channelRead(ctx, msg);
         }
 
+        private LevelChunk chunkAt(BlockPos pos) {
+            return player.level().getChunkIfLoaded(pos.getX() >> 4, pos.getZ() >> 4);
+        }
+
+        private BlockState stateAt(BlockPos pos) {
+            LevelChunk chunk = chunkAt(pos);
+            return chunk == null ? null : chunk.getBlockState(pos);
+        }
+
         /**
-         * Whether the server breaks this block at once when hitting starts: vanilla's own test (destroy progress of
-         * one tick at least 1, ServerPlayerGameMode). Read on Netty's thread without loading anything; the block,
-         * the held tool or an effect changing in this very moment may read as before (then at worst the effects come
-         * twice or not at all for that one block).
+         * The block the player looks at from (x, y, z) with these angles: vanilla's block hit test (each block's
+         * outline shape along the look, up to the player's block reach), on loaded chunks only. Null: none.
          */
-        private boolean instant(BlockPos pos) {
-            LevelChunk chunk = player.level().getChunkIfLoaded(pos.getX() >> 4, pos.getZ() >> 4);
-            if (chunk == null) return false;
-            BlockState state = chunk.getBlockState(pos);
-            return state.getDestroyProgress(player, chunk, pos) >= 1.0F;
+        private BlockState aim(double x, double y, double z, float yRot, float xRot) {
+            Vec3 eye = new Vec3(x, y + player.getEyeHeight(), z);
+            Vec3 end = eye.add(Vec3.directionFromRotation(xRot, yRot).scale(player.blockInteractionRange()));
+            return BlockGetter.traverseBlocks(eye, end, this, (h, pos) -> {
+                BlockState s = h.stateAt(pos);
+                if (s == null) return null;
+                BlockHitResult hit = s.getShape(EmptyBlockGetter.INSTANCE, pos).clip(eye, end, pos);
+                return hit != null ? s : null;
+            }, h -> null);
         }
 
         @Override
@@ -244,11 +314,11 @@ public final class BreakSpeed {
             if (msg instanceof ClientboundUpdateAttributesPacket p && p.getEntityId() == id) {
                 msg = rewrite(p);
             } else if (msg instanceof ClientboundBundlePacket bundle) {
-                List<Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener>> out = new ArrayList<>();
+                List<Packet<? super ClientGamePacketListener>> out = new ArrayList<>();
                 boolean changed = false;
-                for (Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> sub : bundle.subPackets()) {
+                for (Packet<? super ClientGamePacketListener> sub : bundle.subPackets()) {
                     if (sub instanceof ClientboundUpdateAttributesPacket p && p.getEntityId() == id) {
-                        Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> r = rewrite(p);
+                        Packet<? super ClientGamePacketListener> r = rewrite(p);
                         changed |= r != p;
                         out.add(r);
                     } else {

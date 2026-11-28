@@ -24,11 +24,26 @@ final class BlockFunctions {
             L.push(slots.add(Nms.worldKey(string(L, 1))));
             return 1;
         });
-        // register_block{ } of all scripts after loading: lines "id TAB carrier TAB appearance TAB file TAB line";
-        // gives back the problems as lines "kind TAB file TAB line TAB message" (nms/CustomBlocks.java).
+        // register_block{ } while scripts load: id, carrier, appearance (texts, may be empty), file, line, and the
+        // block fields as a wire table (or nothing). blocks_declare then applies them all (nms/CustomBlocks.java) and
+        // gives back the problems as lines "kind TAB file TAB line TAB message".
+        add(lua, "block_decl", L -> {
+            Object fields = L.isNil(6) ? null : Wire.read(L.toBuffer(6));
+            io.github.kupfermeister.lullaby.nms.CustomBlocks.addDecl(string(L, 1), string(L, 2), string(L, 3), string(L, 4), string(L, 5), fields);
+            return 0;
+        });
         add(lua, "blocks_declare", L -> {
-            push(L, io.github.kupfermeister.lullaby.nms.CustomBlocks.declare(string(L, 1),
-                    io.github.kupfermeister.lullaby.nms.BreakSpeed.on()));
+            push(L, io.github.kupfermeister.lullaby.nms.CustomBlocks.declare(io.github.kupfermeister.lullaby.nms.BreakSpeed.on(), slots::get));
+            return 1;
+        });
+        // The block fields of a state (nms/BlockFields.java): lines "name TAB kind TAB value"; and their names.
+        add(lua, "block_state_fields", L -> {
+            push(L, io.github.kupfermeister.lullaby.nms.BlockFields.readAll(net.minecraft.world.level.block.Block.stateById((int) L.toInteger(1))));
+            return 1;
+        });
+        add(lua, "block_field_names", L -> {
+            push(L, String.join("\n", io.github.kupfermeister.lullaby.nms.BlockFields.writableNames()) + "\t"
+                    + String.join("\n", io.github.kupfermeister.lullaby.nms.BlockFields.readOnlyNames()));
             return 1;
         });
         // Block states travel as vanilla's state numbers (Block.getId); blocks.lua keeps one table per number.

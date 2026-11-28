@@ -116,6 +116,7 @@ public final class Lullaby extends JavaPlugin {
                 if (blocksOn) {
                     LullaBlend.tick();
                     BlockEngine.tick();
+                    io.github.kupfermeister.lullaby.nms.BreakSpeed.tick();
                 }
                 Engine target = tickTarget;
                 if (target != null) target.tick();

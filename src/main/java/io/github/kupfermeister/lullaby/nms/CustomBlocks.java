@@ -5,12 +5,13 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.DynamicOps;
 import io.netty.channel.Channel;
-import io.netty.channel.ChannelHandler;
+import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
-import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.ChannelPromise;
 import io.papermc.paper.event.server.ServerResourcesReloadedEvent;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.shorts.Short2ObjectOpenHashMap;
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -30,27 +31,38 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntFunction;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.HolderSet;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.Registry;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.particles.BlockParticleOption;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
+import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelEventPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
+import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
+import net.minecraft.network.protocol.game.ClientboundRespawnPacket;
 import net.minecraft.network.protocol.game.ClientboundSectionBlocksUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.Identifier;
@@ -58,17 +70,26 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.TagKey;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.component.Tool;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import org.bukkit.Bukkit;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -87,33 +108,38 @@ import org.bukkit.plugin.Plugin;
  * declaration says so), and a block whose declaration is gone stays as it was (an orphan), so placed blocks are kept
  * until its line is deleted from the ledger.
  *
- * <p>Each new block has a <i>carrier</i> (a vanilla block state): it copies all of the carrier's settings (hardness,
- * sounds, light, tags such as mineable/pickaxe) but not the carrier's Java behaviour (a plain block for now). Every
- * block, new or vanilla, may have an <i>appearance</i>: the vanilla state the players' games are shown (default: the
- * carrier, or the vanilla block itself).
+ * <p>Each new block has a <i>carrier</i> (a vanilla block state): it copies all of the carrier's settings and tags
+ * but not the carrier's Java behaviour (a plain block for now). Block fields (hardness, sound, loot, ...: {@link
+ * BlockFields}) can be set on new and vanilla blocks. Every block may have an <i>appearance</i>: the vanilla state the
+ * players' games are shown (default: the carrier, or the vanilla block itself), <i>particles</i> (the state its break
+ * and hit particles show, default the carrier / itself, false: none), and an <i>entity</i> (a blueprint shown at each
+ * such block to each player who gets the block: packets only, never a real entity).
  *
  * <ul>
- * <li><b>The disk.</b> A new block is saved in the chunk as its carrier with one extra property,
- * {@code stone[lullaby=lullaby:ruby_ore]} (plus its own properties as {@code lullaby.<name>}). Lullaby reads that back
- * as the new block; without Lullaby, vanilla reads plain stone (vanilla skips properties it doesn't know), so
- * removing the plugin leaves carriers, not holes. This needs Lullaby's own chunk codec in each world
- * ({@link #worldCreated}, before the world loads any chunk; Paper's anti-xray reads chunks with vanilla's codec, so
- * custom blocks need anti-xray off).</li>
- * <li><b>The players' games.</b> They only know vanilla's blocks: an unknown block number in a packet breaks them. A
- * hook in each player's pipeline ({@link ClientHook}) puts the appearance into every packet that shows a block:
- * chunks, block updates, block displays and endermen's held block. Break effects and block particles the server sends
- * are the block's own instead (a new block's carrier, a vanilla block itself), so they sound and look like what the
- * block really is. The game's own hit particles and hit, step and fall sounds can't be reached from the server: the
- * game makes them from the block it is shown. Not yet: falling block spawns, statistics.</li>
- * <li><b>Mining speed.</b> The game works out mining speed from the block it is shown. When the appearance mines
- * differently (hardness, needed tool, tool speed), the game and the server disagree; with {@code custom_hardness}
- * off that is refused at load (red error) and the block is shown as itself.</li>
- * <li><b>Bukkit.</b> Its Material list is fixed (a Java enum), so a new block can't have its own Material;
- * {@code getType()} gives the carrier's. Paper's block registry (BlockType) does have the new block.</li>
+ * <li><b>The disk.</b> A new block is saved as its carrier with one extra property, {@code
+ * stone[lullaby=lullaby:ruby_ore]} (plus its own properties as {@code lullaby.<name>}); without Lullaby vanilla reads
+ * plain stone (it skips properties it doesn't know). Needs Lullaby's chunk codec in each world ({@link #worldCreated},
+ * before the world loads a chunk) and Paper's anti-xray off.</li>
+ * <li><b>The players' games.</b> They only know vanilla's blocks. A hook in each player's pipeline ({@link
+ * ClientHook}) puts the appearance into every packet that shows a block (chunks, block updates, block displays,
+ * endermen's block) and spawns and removes the block entities' displays with the chunks. Break effects (level event
+ * 2001) and the hit effects vanilla's server sends while someone mines (2019: particles, 2020: particles and hit
+ * sound; 26.x sends these to everyone, the miner too) are rebuilt from the real block whenever its sounds or
+ * particles differ from what the game would take from the appearance: the same sound, volume and pitch vanilla's
+ * game plays, and the break particles at vanilla's positions and speeds (hit particles are a little bigger than
+ * vanilla's: a particle packet can't set their size).</li>
+ * <li><b>Mining.</b> The game works out mining speed and makes its own break effects from the block it is shown.
+ * Where that differs from the real block (hardness, tool, sounds, particles) the game would be wrong, so with {@code
+ * custom_hardness} on these blocks are mined by the server ({@link BreakSpeed}: the game's break speed is 0 while the
+ * player looks at one, the server works out vanilla's progress and breaks it). With it off, a block whose
+ * appearance mines differently is refused (red error) and shown as itself.</li>
+ * <li><b>Bukkit.</b> Its Material list is fixed (a Java enum): {@code getType()} gives the carrier's. Paper's block
+ * registry (BlockType) does have the new block.</li>
  * </ul>
  *
  * <p>Threads: registration at plugin load and declarations at script load, on the main thread. {@link #maps} is
- * swapped whole and only read by Netty's threads.
+ * swapped whole and read by Netty's threads; each player's {@link ClientHook} keeps its own entity ids on its
+ * player's Netty thread.
  */
 public final class CustomBlocks {
 
@@ -121,10 +147,26 @@ public final class CustomBlocks {
     public record Custom(String id, Block block, BlockState carrier) {
     }
 
-    /** What the hook needs, swapped whole: state number → the number the game is shown / its own effects use. */
-    private record Maps(int[] look, int[] effects) {
+    /** How a state's break and hit effects are rebuilt: particles of this state (null: none), this sound. */
+    record Fx(BlockState particles, SoundType sound) {
+    }
+
+    /** An entity shown at each block of a state: its type and entity data (from a blueprint). */
+    record Attach(EntityType<?> type, List<SynchedEntityData.DataValue<?>> data) {
+    }
+
+    /** What the hooks need, swapped whole. Arrays by vanilla's state number. */
+    record Maps(int[] look, Fx[] fx, boolean[] serverMined, Attach[] attach) {
         boolean changes(int id) {
             return id >= 0 && id < look.length && look[id] != id;
+        }
+
+        Fx fx(int id) {
+            return id >= 0 && id < fx.length ? fx[id] : null;
+        }
+
+        Attach attach(int id) {
+            return id >= 0 && id < attach.length ? attach[id] : null;
         }
     }
 
@@ -132,19 +174,33 @@ public final class CustomBlocks {
     private static final Map<Block, Custom> BY_BLOCK = new IdentityHashMap<>();
     /** Ledger lines as on disk: id → { carrier text, appearance text }. */
     private static final Map<String, String[]> LEDGER = new LinkedHashMap<>();
-    /** Block → the state its states are shown as (new blocks: from the ledger or declaration; vanilla: declared). */
+    /** Block → the state its states are shown as. */
     private static Map<Block, BlockState> appearance = new IdentityHashMap<>();
+    /** Block → particles state (Optional.empty(): none), when not the default. */
+    private static Map<Block, Optional<BlockState>> particles = new IdentityHashMap<>();
+    /** Block → its tags when a declaration set them (also again after each data pack reload). */
+    private static Map<Block, List<TagKey<Block>>> tags = new IdentityHashMap<>();
+    private static Map<Block, Attach> entities = new IdentityHashMap<>();
     private static volatile Maps maps;
     private static Path ledgerFile;
     private static final String NAME = "lullaby_custom_blocks"; // the hook's name in a player's network pipeline
     private static final String KEY = "lullaby"; // the extra property on disk
     private static final Listener LISTENER = new Listener() { };
+    /** Entity numbers for shown entities, from the top down (vanilla counts up from 1, so they never meet). */
+    private static final AtomicInteger IDS = new AtomicInteger(Integer.MAX_VALUE);
 
     private CustomBlocks() {
     }
 
     public static Custom byBlock(Block block) {
         return BY_BLOCK.get(block);
+    }
+
+    /** Whether the server mines this state (the game would mine or sound it differently). Any thread. */
+    public static boolean serverMined(BlockState state) {
+        Maps m = maps;
+        int id = Block.getId(state);
+        return m != null && id >= 0 && id < m.serverMined.length && m.serverMined[id];
     }
 
     // ---- the ledger and registration (plugin load, main thread, before any world) --------------------------------
@@ -181,7 +237,7 @@ public final class CustomBlocks {
                 log.error("Lullaby: blocks.txt line \"{}\": {}", line, e.getMessage()); // FORMAT
             }
         }
-        buildMaps();
+        buildMaps(false);
     }
 
     private static BlockState vanillaState(String text, String what) {
@@ -222,48 +278,53 @@ public final class CustomBlocks {
             Block.BLOCK_STATE_REGISTRY.add(state);
             state.initCache();
         }
-        copyTags(block, carrier.getBlock());
+        bindTags(block, carrierTags(carrier.getBlock()));
         setBukkitMaterial(block, carrier);
+        copyLoot(block, carrier.getBlock());
         Custom custom = new Custom(key.toString(), block, carrier);
         BY_ID.put(custom.id, custom);
         BY_BLOCK.put(block, custom);
         return custom;
     }
 
-    private static void buildMaps() {
-        int size = Block.BLOCK_STATE_REGISTRY.size();
-        int[] look = new int[size], effects = new int[size];
-        for (int i = 0; i < size; i++) look[i] = effects[i] = i;
-        for (Map.Entry<Block, BlockState> e : appearance.entrySet()) {
-            for (BlockState state : e.getKey().getStateDefinition().getPossibleStates()) look[Block.getId(state)] = Block.getId(e.getValue());
+    private static List<TagKey<Block>> carrierTags(Block carrier) {
+        try {
+            return carrier.builtInRegistryHolder().tags().toList();
+        } catch (IllegalStateException | NullPointerException notBoundYet) {
+            return List.of(); // before the data packs are loaded; serverLoaded binds them again
         }
-        for (Custom c : BY_ID.values()) {
-            for (BlockState state : c.block.getStateDefinition().getPossibleStates()) effects[Block.getId(state)] = Block.getId(c.carrier);
-        }
-        maps = new Maps(look, effects);
     }
 
-    /**
-     * A new block gets the same tags as its carrier (mineable/pickaxe and so on: tools, fire, mobs read them).
-     * Vanilla only fills tags from data packs, which never name new blocks, so this runs again after each data pack
-     * reload (vanilla empties them then). Before the data packs are loaded the tags are empty but bound.
-     */
-    private static void copyTags(Block block, Block carrier) {
-        List<TagKey<Block>> tags;
-        try {
-            tags = carrier.builtInRegistryHolder().tags().toList();
-        } catch (IllegalStateException | NullPointerException notBoundYet) {
-            tags = List.of();
-        }
+    private static void bindTags(Block block, List<TagKey<Block>> list) {
         try {
             Method bind = Holder.Reference.class.getDeclaredMethod("bindTags", java.util.Collection.class);
             bind.setAccessible(true);
-            bind.invoke(block.builtInRegistryHolder(), tags);
+            bind.invoke(block.builtInRegistryHolder(), list);
         } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Lullaby bug: can't set a new block's tags on this version (" + e + ")", e);
+            throw new IllegalStateException("Lullaby bug: can't set a block's tags on this version (" + e + ")", e);
         }
     }
 
+    /**
+     * Tags of every new and changed block: a new block gets its carrier's, a declaration's tags replace them (vanilla
+     * blocks too). Vanilla only fills tags from data packs, which never name new blocks and undo Lullaby's changes,
+     * so this runs again after each data pack reload.
+     */
+    private static void applyTags() {
+        for (Custom c : BY_ID.values()) if (!tags.containsKey(c.block)) bindTags(c.block, carrierTags(c.carrier.getBlock()));
+        for (Map.Entry<Block, List<TagKey<Block>>> e : tags.entrySet()) bindTags(e.getKey(), e.getValue());
+    }
+
+    /** A new block drops what its carrier drops (vanilla would give it its own, empty, loot table lullaby:blocks/...). */
+    private static void copyLoot(Block block, Block carrier) {
+        try {
+            Field f = BlockBehaviour.class.getDeclaredField("drops");
+            f.setAccessible(true);
+            f.set(block, f.get(carrier));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Lullaby bug: can't set a new block's loot table on this version (" + e + ")", e);
+        }
+    }
     /** Paper keeps each state's Bukkit Material in a field; a new block's states get their carrier's. */
     private static void setBukkitMaterial(Block block, BlockState carrier) {
         try {
@@ -277,121 +338,224 @@ public final class CustomBlocks {
 
     // ---- declarations (each script load, main thread) ---------------------------------------------------------
 
+    private record Decl(String id, String carrier, String appearance, String file, String line, Object fields) {
+    }
+
+    private static final List<Decl> PENDING = new ArrayList<>();
+
+    /** One register_block{ } while scripts load (texts may be empty; fields: the wire table of block fields or null). */
+    public static void addDecl(String id, String carrier, String appearance, String file, String line, Object fields) {
+        PENDING.add(new Decl(id, carrier, appearance, file, line, fields));
+    }
+
     /**
-     * register_block{ } of all scripts, once they have loaded. {@code text}: one declaration per line, "id TAB
-     * carrier TAB appearance TAB file TAB line" (carrier and appearance: block state text or empty). Gives back the
-     * problems, one per line: "error|warning TAB file TAB line TAB message". Applies what can change now (appearance),
-     * writes the ledger for what needs a restart (new blocks, other carriers), and resends the chunks if what
-     * players see changed. {@code customHardness}: config custom_hardness (BreakSpeed).
+     * All register_block{ } of this load at once. Gives back the problems, one per line: "error|warning TAB file
+     * TAB line TAB message". Every changed block goes back to vanilla first, then the declarations apply again; what
+     * needs a restart (new blocks, other carriers) goes into the ledger. {@code customHardness}: config custom_hardness.
      */
-    public static String declare(String text, boolean customHardness) {
+    public static String declare(boolean customHardness, IntFunction<Object> slots) {
+        List<Decl> decls = new ArrayList<>(PENDING);
+        PENDING.clear();
         List<String> problems = new ArrayList<>();
+        BlockFields.restoreAll();
         Map<Block, BlockState> look = new IdentityHashMap<>();
+        Map<Block, Optional<BlockState>> parts = new IdentityHashMap<>();
+        Map<Block, List<TagKey<Block>>> newTags = new IdentityHashMap<>();
+        Map<Block, Attach> ents = new IdentityHashMap<>();
         Set<String> seen = new HashSet<>();
         boolean ledgerChanged = false;
-        for (String line : text.split("\n")) {
-            if (line.isEmpty()) continue;
-            String[] p = line.split("\t", -1);
-            String file = p[3], where = p[4];
+        for (Decl d : decls) {
             try {
-                Identifier key = Identifier.parse(p[0]);
+                Identifier key = Identifier.parse(d.id);
                 String id = key.toString();
                 if (!seen.add(id)) throw new IllegalArgumentException(id + " is declared twice");
                 Custom c = BY_ID.get(id);
                 Block vanilla = c == null ? BuiltInRegistries.BLOCK.getOptional(key).orElse(null) : null;
+                Block block;
+                BlockState own; // what the block is for its effects by default: the carrier or itself
+                BlockState shown;
                 if (c == null && vanilla != null) {
-                    // A vanilla block: it is its own carrier; only what can change on it is set.
-                    if (!p[1].isEmpty()) throw new IllegalArgumentException(id + " is a vanilla block, so it is its own carrier (leave carrier out)");
-                    if (!p[2].isEmpty()) {
-                        BlockState a = vanillaState(p[2], "appearance");
-                        String mismatch = customHardness ? null : mismatch(vanilla.defaultBlockState(), a);
-                        if (mismatch != null) problems.add(problem("error", file, where, id + " looks like " + p[2] + ", but " + mismatch + HARDNESS_OFF + " it is shown as itself."));
-                        else look.put(vanilla, a);
-                    }
-                    continue;
-                }
-                if (p[1].isEmpty()) throw new IllegalArgumentException(id + " is a new block: it needs carrier = a vanilla block state");
-                if (key.getNamespace().equals("minecraft")) {
-                    throw new IllegalArgumentException(id + " is not a vanilla block; a new block needs its own namespace, like lullaby:" + key.getPath());
-                }
-                BlockState carrier = vanillaState(p[1], "carrier");
-                String carrierText = Nms.blockStateText(Block.getId(carrier));
-                BlockState a = p[2].isEmpty() ? carrier : vanillaState(p[2], "appearance");
-                String appearanceText = Nms.blockStateText(Block.getId(a));
-                String[] old = LEDGER.get(id);
-                if (old == null || !old[0].equals(carrierText) || !old[1].equals(appearanceText)) {
-                    LEDGER.put(id, new String[] {carrierText, appearanceText});
-                    ledgerChanged = true;
-                }
-                if (c == null) {
-                    problems.add(problem("warning", file, where, id + " is new: restart the server so it exists (Minecraft only takes new blocks at start)."));
-                    continue;
-                }
-                if (c.carrier != carrier) {
-                    problems.add(problem("warning", file, where, id + ": the carrier changes from " + Nms.blockStateText(Block.getId(c.carrier))
-                            + " to " + carrierText + " at the next server start; until then it stays."));
-                }
-                String mismatch = customHardness ? null : mismatch(c.block.defaultBlockState(), a);
-                if (mismatch != null) {
-                    problems.add(problem("error", file, where, id + " looks like " + appearanceText + ", but " + mismatch + HARDNESS_OFF
-                            + " it is shown as its carrier."));
-                    look.put(c.block, c.carrier);
+                    if (!d.carrier.isEmpty()) throw new IllegalArgumentException(id + " is a vanilla block, so it is its own carrier (leave carrier out)");
+                    block = vanilla;
+                    own = vanilla.defaultBlockState();
+                    shown = d.appearance.isEmpty() ? null : vanillaState(d.appearance, "appearance");
                 } else {
-                    look.put(c.block, a);
+                    if (d.carrier.isEmpty()) throw new IllegalArgumentException(id + " is a new block: it needs carrier = a vanilla block state");
+                    if (key.getNamespace().equals("minecraft")) {
+                        throw new IllegalArgumentException(id + " is not a vanilla block; a new block needs its own namespace, like lullaby:" + key.getPath());
+                    }
+                    BlockState carrier = vanillaState(d.carrier, "carrier");
+                    String carrierText = Nms.blockStateText(Block.getId(carrier));
+                    BlockState a = d.appearance.isEmpty() ? carrier : vanillaState(d.appearance, "appearance");
+                    String appearanceText = Nms.blockStateText(Block.getId(a));
+                    String[] old = LEDGER.get(id);
+                    if (old == null || !old[0].equals(carrierText) || !old[1].equals(appearanceText)) {
+                        LEDGER.put(id, new String[] {carrierText, appearanceText});
+                        ledgerChanged = true;
+                    }
+                    if (c == null) {
+                        problems.add(problem("warning", d, id + " is new: restart the server so it exists (Minecraft only takes new blocks at start)."));
+                        continue;
+                    }
+                    if (c.carrier != carrier) {
+                        problems.add(problem("warning", d, id + ": the carrier changes from " + Nms.blockStateText(Block.getId(c.carrier))
+                                + " to " + carrierText + " at the next server start; until then it stays."));
+                    }
+                    block = c.block;
+                    own = c.carrier;
+                    shown = a;
                 }
+                if (d.fields != null) {
+                    Fields f = new Fields("register_block{}", d.fields);
+                    Optional<BlockState> part = null;
+                    if (f.has("particles")) {
+                        Object v = f.raw("particles");
+                        part = Boolean.FALSE.equals(v) ? Optional.empty()
+                                : Optional.of(vanillaState(v instanceof String s ? s : String.valueOf(v), "particles"));
+                    }
+                    List<TagKey<Block>> t = null;
+                    if (f.has("tags")) {
+                        t = new ArrayList<>();
+                        for (Object o : f.list("tags")) {
+                            Identifier tid = o instanceof String s ? Identifier.tryParse(s.startsWith("#") ? s.substring(1) : s) : null;
+                            if (tid == null) throw f.wrong("tags", "a list of block tag ids like { \"mineable/pickaxe\" }", o);
+                            t.add(TagKey.create(Registries.BLOCK, tid));
+                        }
+                    }
+                    Attach at = f.has("entity") ? attach(f.table("entity"), slots) : null;
+                    BlockFields.apply(block, f); // checks every block field before writing any
+                    List<String> known = new ArrayList<>(BlockFields.writableNames());
+                    known.addAll(List.of("particles", "tags", "entity"));
+                    f.only(known);
+                    if (part != null) parts.put(block, part);
+                    if (t != null) newTags.put(block, t);
+                    if (at != null) ents.put(block, at);
+                }
+                // Mining check: what the game is shown against what the block really is (after its fields).
+                BlockState showing = shown != null ? shown : (c != null ? c.carrier : own);
+                String mismatch = mining(block.defaultBlockState(), showing, newTags.getOrDefault(block, null));
+                if (!customHardness && mismatch != null) {
+                    problems.add(problem("error", d, id + " looks like " + Nms.blockStateText(Block.getId(showing)) + ", but " + mismatch
+                            + HARDNESS_OFF + " its fields and tags are not used and it is shown as " + (c == null ? "itself." : "its carrier.")));
+                    BlockFields.restore(block);
+                    newTags.remove(block);
+                    showing = c != null ? c.carrier : null;
+                }
+                if (showing != null && showing.getBlock() != block) look.put(block, showing);
             } catch (RuntimeException e) {
-                problems.add(problem("error", file, where, "register_block{}: " + e.getMessage()));
+                problems.add(problem("error", d, "register_block{}: " + e.getMessage()));
             }
         }
         // Orphans: registered blocks no script declares now keep their last appearance (checked like declared ones).
         for (Custom c : BY_ID.values()) {
-            if (look.containsKey(c.block)) continue;
+            if (look.containsKey(c.block) || seen.contains(c.id)) continue;
             BlockState a = appearance.getOrDefault(c.block, c.carrier);
-            if (!customHardness && mismatch(c.block.defaultBlockState(), a) != null) a = c.carrier;
+            if (!customHardness && mining(c.block.defaultBlockState(), a, null) != null) a = c.carrier;
             look.put(c.block, a);
         }
+        for (Custom c : BY_ID.values()) look.putIfAbsent(c.block, c.carrier); // a new block is always shown as something vanilla
         if (ledgerChanged) writeLedger(problems);
-        boolean changed = !look.equals(appearance);
+        boolean changed = !look.equals(appearance) || !ents.equals(entities);
         appearance = look;
-        buildMaps();
+        particles = parts;
+        tags = newTags;
+        entities = ents;
+        applyTags();
+        buildMaps(customHardness);
         if (changed) resendChunks();
         return String.join("\n", problems);
+    }
+
+    /** The entity shown at each block: a blueprint's fields, made once into a vanilla entity to read its data. */
+    private static Attach attach(Fields b, IntFunction<Object> slots) {
+        String what = "register_block{}: entity";
+        EntityType<?> type = Entities.type(b, what);
+        ServerLevel level = MinecraftServer.getServer().overworld();
+        Entity body = Entities.create(type, new Entities.Place(level, 0, 0, 0, 0, 0), what);
+        for (Runnable change : Entities.prepare(b, body, slots, true, true)) change.run();
+        b.done();
+        List<SynchedEntityData.DataValue<?>> data = body.getEntityData().getNonDefaultValues();
+        return new Attach(type, data == null ? List.of() : List.copyOf(data));
     }
 
     private static final String HARDNESS_OFF = ", so the game would mine it at another speed than the server."
             + " custom_hardness is off in the config: until it is on or the appearance mines the same,";
 
-    private static String problem(String kind, String file, String line, String message) {
-        return kind + "\t" + file + "\t" + line + "\t" + message.replace('\n', ' ');
+    private static String problem(String kind, Decl d, String message) {
+        return kind + "\t" + d.file + "\t" + d.line + "\t" + message.replace('\n', ' ');
     }
 
     /**
-     * Why the game, shown {@code look}, would mine the real block {@code real} at another speed, or null if it
-     * mines the same. Vanilla's inputs that depend on the block: its hardness, whether it needs the right tool for
-     * drops, and every tool's rules (which blocks a tool is fast on or right for: read from every item's tool
-     * component, so no list of tags is written here).
+     * Why the game, shown {@code look}, would mine the real block {@code real} at another speed, or null. Vanilla's
+     * inputs that depend on the block (getDestroyProgress): its hardness, whether it needs the right tool for drops,
+     * and every tool's rules (read from every item's tool component, so no list of tags is written here). The game's
+     * side is vanilla's original values (BlockFields.original), the server's the real ones now. {@code realTags}:
+     * tags the declaration sets (null: the block's current ones).
      */
-    private static String mismatch(BlockState real, BlockState look) {
+    private static String mining(BlockState real, BlockState look, List<TagKey<Block>> realTags) {
         float hr = real.getDestroySpeed(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
-        float hl = look.getDestroySpeed(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
-        if (hr != hl) return "its hardness is " + Codecs.numberText(hr) + " and the appearance's is " + Codecs.numberText(hl);
-        if (real.requiresCorrectToolForDrops() != look.requiresCorrectToolForDrops()) {
-            return (real.requiresCorrectToolForDrops() ? "it needs" : "it doesn't need") + " the right tool and the appearance "
-                    + (look.requiresCorrectToolForDrops() ? "does" : "doesn't");
-        }
-        Holder<Block> hReal = real.getBlock().builtInRegistryHolder(), hLook = look.getBlock().builtInRegistryHolder();
+        float hl = (Float) BlockFields.original(look, "hardness");
+        if (hr != hl) return "its hardness is " + BlockFields.floatText(hr) + " and the appearance's is " + BlockFields.floatText(hl);
+        boolean tr = real.requiresCorrectToolForDrops(), tl = (Boolean) BlockFields.original(look, "requires_tool");
+        if (tr != tl) return (tr ? "it needs" : "it doesn't need") + " the right tool and the appearance " + (tl ? "does" : "doesn't");
+        List<TagKey<Block>> rt = realTags != null ? realTags : real.getBlock().builtInRegistryHolder().tags().toList();
+        List<TagKey<Block>> lt = BlockFields.originalTags(look.getBlock());
         for (Item item : BuiltInRegistries.ITEM) {
             Tool tool = item.components().get(DataComponents.TOOL);
             if (tool == null) continue;
             for (Tool.Rule rule : tool.rules()) {
-                HolderSet<Block> set = rule.blocks();
-                if (set.contains(hReal) != set.contains(hLook)) {
-                    return BuiltInRegistries.ITEM.getKey(item) + " mines " + (set.contains(hReal) ? "it" : "the appearance")
-                            + " differently than " + (set.contains(hReal) ? "the appearance" : "it");
-                }
+                boolean a = inSet(rule.blocks(), real.getBlock(), rt), b = inSet(rule.blocks(), look.getBlock(), lt);
+                if (a != b) return BuiltInRegistries.ITEM.getKey(item) + " mines " + (a ? "it" : "the appearance") + " differently than " + (a ? "the appearance" : "it");
             }
         }
         return null;
+    }
+
+    private static boolean inSet(HolderSet<Block> set, Block b, List<TagKey<Block>> tagsOfB) {
+        Optional<TagKey<Block>> tag = set.unwrapKey();
+        return tag.isPresent() ? tagsOfB.contains(tag.get()) : set.contains(b.builtInRegistryHolder());
+    }
+
+    private static String soundKey(SoundType s) {
+        return s.getBreakSound().location() + " " + s.getHitSound().location() + " " + s.getStepSound().location() + " "
+                + s.getPlaceSound().location() + " " + s.getFallSound().location() + " " + s.getVolume() + " " + s.getPitch();
+    }
+
+    /**
+     * Rebuilds what the hooks read. For each state: the appearance number; Fx when its effects must be rebuilt (its
+     * particles or sound differ from what the game takes from the appearance); whether the server mines it (with
+     * custom_hardness on: the game would mine, sound or show it differently while mining); its entity.
+     */
+    private static void buildMaps(boolean customHardness) {
+        int size = Block.BLOCK_STATE_REGISTRY.size();
+        int[] look = new int[size];
+        Fx[] fx = new Fx[size];
+        boolean[] mined = new boolean[size];
+        Attach[] attach = new Attach[size];
+        for (int i = 0; i < size; i++) look[i] = i;
+        Set<Block> blocks = new HashSet<>(appearance.keySet());
+        blocks.addAll(particles.keySet());
+        blocks.addAll(entities.keySet());
+        blocks.addAll(BY_BLOCK.keySet());
+        blocks.addAll(BlockFields.changedBlocks());
+        for (Block b : blocks) {
+            BlockState shownAs = appearance.get(b);
+            Custom c = BY_BLOCK.get(b);
+            Optional<BlockState> part = particles.get(b);
+            Attach at = entities.get(b);
+            for (BlockState s : b.getStateDefinition().getPossibleStates()) {
+                int id = Block.getId(s);
+                BlockState shown = shownAs != null ? shownAs : s;
+                look[id] = Block.getId(shown);
+                BlockState p = part != null ? part.orElse(null) : (c != null ? c.carrier : s);
+                SoundType real = s.getSoundType(), client = (SoundType) BlockFields.original(shown, "sound");
+                boolean effectsDiffer = p != shown || !soundKey(real).equals(soundKey(client));
+                if (effectsDiffer) fx[id] = new Fx(p, real);
+                mined[id] = customHardness && (effectsDiffer || mining(s, shown, null) != null);
+                attach[id] = at;
+            }
+        }
+        maps = new Maps(look, fx, mined, attach);
     }
 
     private static void writeLedger(List<String> problems) {
@@ -404,11 +568,11 @@ public final class CustomBlocks {
             Files.writeString(tmp, out, StandardCharsets.UTF_8);
             Files.move(tmp, ledgerFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
-            problems.add(problem("error", "plugins/lullaby/blocks.txt", "-1", "could not write the block ledger: " + e.getMessage()));
+            problems.add("error\tplugins/lullaby/blocks.txt\t-1\tcould not write the block ledger: " + e.getMessage());
         }
     }
 
-    /** Sends every loaded chunk a player can see again (after appearances changed on reload). */
+    /** Sends every loaded chunk a player can see again (after appearances or entities changed on reload). */
     private static void resendChunks() {
         Map<org.bukkit.World, Set<Long>> done = new HashMap<>();
         for (org.bukkit.entity.Player p : Bukkit.getOnlinePlayers()) {
@@ -432,7 +596,7 @@ public final class CustomBlocks {
      */
     public static void start(Plugin plugin, Path dataFolder) {
         if (ledgerFile == null) ledgerFile = dataFolder.resolve("blocks.txt");
-        if (maps == null) buildMaps();
+        if (maps == null) buildMaps(false);
         if (!BY_ID.isEmpty()) {
             Bukkit.getPluginManager().registerEvent(WorldInitEvent.class, LISTENER, EventPriority.LOWEST, (l, e) -> {
                 if (e instanceof WorldInitEvent init) worldCreated(((org.bukkit.craftbukkit.CraftWorld) init.getWorld()).getHandle());
@@ -442,15 +606,14 @@ public final class CustomBlocks {
         Bukkit.getPluginManager().registerEvent(PlayerJoinEvent.class, LISTENER, EventPriority.LOWEST, (l, e) -> {
             if (e instanceof PlayerJoinEvent join) hook(((org.bukkit.craftbukkit.entity.CraftPlayer) join.getPlayer()).getHandle());
         }, plugin);
-        Bukkit.getPluginManager().registerEvent(ServerResourcesReloadedEvent.class, LISTENER, EventPriority.MONITOR, (l, e) -> {
-            for (Custom c : BY_ID.values()) copyTags(c.block, c.carrier.getBlock());
-        }, plugin);
+        Bukkit.getPluginManager().registerEvent(ServerResourcesReloadedEvent.class, LISTENER, EventPriority.MONITOR, (l, e) -> applyTags(), plugin);
         for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) hook(player);
     }
 
     /** Data packs are loaded now (the server is up): the tags of the carriers can be read. */
     public static void serverLoaded() {
-        for (Custom c : BY_ID.values()) copyTags(c.block, c.carrier.getBlock());
+        BlockFields.checkNames();
+        applyTags();
     }
 
     /** Swaps the world's chunk codec for block states with {@link #CODEC} (the world's field is final; reflection). */
@@ -531,90 +694,220 @@ public final class CustomBlocks {
         try {
             // Right after the unbundler: the last of Lullaby's hooks on the way out, so packets the other hooks add
             // (fake blocks, break effects) pass here too. Bundles are still whole here.
-            if (pipeline.get(HandlerNames.UNBUNDLER) != null) pipeline.addAfter(HandlerNames.UNBUNDLER, NAME, HOOK);
-            else if (pipeline.get(HandlerNames.PACKET_HANDLER) != null) pipeline.addBefore(HandlerNames.PACKET_HANDLER, NAME, HOOK);
+            ClientHook h = new ClientHook(player);
+            if (pipeline.get(HandlerNames.UNBUNDLER) != null) pipeline.addAfter(HandlerNames.UNBUNDLER, NAME, h);
+            else if (pipeline.get(HandlerNames.PACKET_HANDLER) != null) pipeline.addBefore(HandlerNames.PACKET_HANDLER, NAME, h);
         } catch (NoSuchElementException | IllegalArgumentException ignored) {
             // closed in between
         }
     }
 
-    private static final ClientHook HOOK = new ClientHook();
+    /**
+     * One per player; Netty's thread of that player only. Reads {@link #maps}; keeps the entity numbers it showed,
+     * per chunk and block (packed positions), to remove them when the game forgets the chunk or the block changes.
+     */
+    private static final class ClientHook extends ChannelDuplexHandler {
+        private final ServerPlayer player;
+        private final Long2ObjectOpenHashMap<Long2IntOpenHashMap> shown = new Long2ObjectOpenHashMap<>();
 
-    /** Netty's threads; reads only {@link #maps}. Leaves every packet alone that shows no changed block. */
-    @ChannelHandler.Sharable
-    private static final class ClientHook extends ChannelOutboundHandlerAdapter {
+        ClientHook(ServerPlayer player) {
+            this.player = player;
+        }
+
         @Override
         public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
             Maps m = maps;
-            if (m != null && msg instanceof Packet<?> p) msg = rewrite(p, m);
+            if (m == null || !(msg instanceof Packet<?> p)) {
+                super.write(ctx, msg, promise);
+                return;
+            }
+            List<Packet<?>> after = new ArrayList<>(0);
+            msg = rewrite(p, m, after);
             super.write(ctx, msg, promise);
+            for (Packet<?> a : after) ctx.write(a);
+        }
+
+        @SuppressWarnings("unchecked")
+        private Packet<?> rewrite(Packet<?> packet, Maps m, List<Packet<?>> after) {
+            int[] look = m.look;
+            switch (packet) {
+                case ClientboundLevelChunkWithLightPacket chunk -> {
+                    long[] at = rewriteChunk(chunk.chunkData(), m, player.level().getMinSectionY());
+                    long key = ChunkKey(chunk.x(), chunk.z());
+                    removeChunk(key, after);
+                    for (long pos : at) spawn(key, BlockPos.of(pos).offset(chunk.x() << 4, 0, chunk.z() << 4), m, after);
+                }
+                case ClientboundForgetLevelChunkPacket f -> removeChunk(ChunkKey(f.pos().x(), f.pos().z()), after);
+                case ClientboundRespawnPacket r -> shown.clear(); // the game forgets all entities
+                case ClientboundBlockUpdatePacket u -> {
+                    BlockPos pos = u.getPos();
+                    blockChanged(pos, u.getBlockState(), m, after);
+                    int id = Block.getId(u.getBlockState());
+                    if (m.changes(id)) return new ClientboundBlockUpdatePacket(pos, Block.stateById(look[id]));
+                }
+                case ClientboundSectionBlocksUpdatePacket u -> {
+                    boolean[] changed = {false};
+                    Short2ObjectOpenHashMap<BlockState> out = new Short2ObjectOpenHashMap<>();
+                    SectionPos[] section = {null};
+                    u.runUpdates((pos, state) -> {
+                        if (section[0] == null) section[0] = SectionPos.of(pos);
+                        blockChanged(pos, state, m, after);
+                        int id = Block.getId(state);
+                        if (m.changes(id)) {
+                            changed[0] = true;
+                            state = Block.stateById(look[id]);
+                        }
+                        out.put(SectionPos.sectionRelativePos(pos), state);
+                    });
+                    if (changed[0]) return new ClientboundSectionBlocksUpdatePacket(section[0], out);
+                }
+                case ClientboundLevelEventPacket e when e.getType() == 2001 -> {
+                    Fx fx = m.fx(e.getData());
+                    if (fx != null) return bundle(breakEffects(e.getPos(), fx));
+                    if (m.changes(e.getData())) return new ClientboundLevelEventPacket(2001, e.getPos(), look[e.getData()], e.isGlobalEvent());
+                }
+                case ClientboundLevelEventPacket e when e.getType() == 2019 || e.getType() == 2020 -> {
+                    BlockState real = stateAt(e.getPos());
+                    Fx fx = real == null ? null : m.fx(Block.getId(real));
+                    if (fx != null) return bundle(hitEffects(e.getPos(), real, Direction.from3DDataValue(e.getData()), fx, e.getType() == 2020));
+                }
+                case ClientboundLevelParticlesPacket p when p.particle() instanceof BlockParticleOption b && m.changes(Block.getId(b.getState())) -> {
+                    Fx fx = m.fx(Block.getId(b.getState()));
+                    BlockState shownAs = fx != null ? fx.particles : Block.stateById(look[Block.getId(b.getState())]);
+                    if (shownAs == null) return bundle(List.of());
+                    return new ClientboundLevelParticlesPacket(new BlockParticleOption(b.getType(), shownAs), p.overrideLimiter(), p.alwaysShow(),
+                            p.x(), p.y(), p.z(), p.xDist(), p.yDist(), p.zDist(), p.xMaxSpeed(), p.yMaxSpeed(), p.zMaxSpeed(), p.count(), p.randomizationType());
+                }
+                case ClientboundSetEntityDataPacket d -> {
+                    List<SynchedEntityData.DataValue<?>> out = null;
+                    List<SynchedEntityData.DataValue<?>> items = d.packedItems();
+                    for (int i = 0; i < items.size(); i++) {
+                        SynchedEntityData.DataValue<?> v = items.get(i);
+                        SynchedEntityData.DataValue<?> nv = v;
+                        if (v.serializer() == EntityDataSerializers.BLOCK_STATE && v.value() instanceof BlockState s && m.changes(Block.getId(s))) {
+                            nv = new SynchedEntityData.DataValue<>(v.id(), EntityDataSerializers.BLOCK_STATE, Block.stateById(look[Block.getId(s)]));
+                        } else if (v.serializer() == EntityDataSerializers.OPTIONAL_BLOCK_STATE && v.value() instanceof Optional<?> o
+                                && o.orElse(null) instanceof BlockState s && m.changes(Block.getId(s))) {
+                            nv = new SynchedEntityData.DataValue<>(v.id(), EntityDataSerializers.OPTIONAL_BLOCK_STATE, Optional.of(Block.stateById(look[Block.getId(s)])));
+                        }
+                        if (nv != v && out == null) out = new ArrayList<>(items);
+                        if (out != null) out.set(i, nv);
+                    }
+                    if (out != null) return new ClientboundSetEntityDataPacket(d.id(), out);
+                }
+                case ClientboundBundlePacket bundle -> {
+                    List<Packet<? super ClientGamePacketListener>> out = new ArrayList<>();
+                    boolean changed = false;
+                    for (Packet<? super ClientGamePacketListener> sub : bundle.subPackets()) {
+                        Packet<? super ClientGamePacketListener> r = (Packet<? super ClientGamePacketListener>) rewrite(sub, m, after);
+                        changed |= r != sub;
+                        out.add(r);
+                    }
+                    if (changed) return new ClientboundBundlePacket(out);
+                }
+                default -> { }
+            }
+            return packet;
+        }
+
+        private BlockState stateAt(BlockPos pos) {
+            LevelChunk chunk = player.level().getChunkIfLoaded(pos.getX() >> 4, pos.getZ() >> 4);
+            return chunk == null ? null : chunk.getBlockState(pos);
+        }
+
+        private void spawn(long chunk, BlockPos pos, Maps m, List<Packet<?>> after) {
+            BlockState real = stateAt(pos);
+            Attach a = real == null ? null : m.attach(Block.getId(real));
+            if (a == null) return;
+            int id = IDS.getAndDecrement();
+            after.add(new ClientboundAddEntityPacket(id, UUID.randomUUID(), pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, 0f, 0f,
+                    a.type, 0, Vec3.ZERO, 0));
+            if (!a.data.isEmpty()) after.add(new ClientboundSetEntityDataPacket(id, a.data));
+            shown.computeIfAbsent(chunk, k -> new Long2IntOpenHashMap()).put(pos.asLong(), id);
+        }
+
+        private void removeChunk(long chunk, List<Packet<?>> after) {
+            Long2IntOpenHashMap ids = shown.remove(chunk);
+            if (ids != null && !ids.isEmpty()) after.add(new ClientboundRemoveEntitiesPacket(ids.values().toIntArray()));
+        }
+
+        private void blockChanged(BlockPos pos, BlockState state, Maps m, List<Packet<?>> after) {
+            long chunk = ChunkKey(pos.getX() >> 4, pos.getZ() >> 4);
+            Long2IntOpenHashMap ids = shown.get(chunk);
+            if (ids != null && ids.containsKey(pos.asLong())) after.add(new ClientboundRemoveEntitiesPacket(ids.remove(pos.asLong())));
+            if (m.attach(Block.getId(state)) != null && (ids == null || !ids.containsKey(pos.asLong()))) spawnAs(chunk, pos, state, m, after);
+        }
+
+        private void spawnAs(long chunk, BlockPos pos, BlockState state, Maps m, List<Packet<?>> after) {
+            Attach a = m.attach(Block.getId(state));
+            int id = IDS.getAndDecrement();
+            after.add(new ClientboundAddEntityPacket(id, UUID.randomUUID(), pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, 0f, 0f,
+                    a.type, 0, Vec3.ZERO, 0));
+            if (!a.data.isEmpty()) after.add(new ClientboundSetEntityDataPacket(id, a.data));
+            shown.computeIfAbsent(chunk, k -> new Long2IntOpenHashMap()).put(pos.asLong(), id);
         }
     }
 
+    private static long ChunkKey(int x, int z) {
+        return ((long) x << 32) | (z & 0xFFFFFFFFL);
+    }
+
     @SuppressWarnings("unchecked")
-    private static Packet<?> rewrite(Packet<?> packet, Maps m) {
-        int[] look = m.look, fx = m.effects;
-        switch (packet) {
-            case ClientboundLevelChunkWithLightPacket chunk -> rewriteChunk(chunk.chunkData(), m);
-            case ClientboundBlockUpdatePacket u -> {
-                int id = Block.getId(u.getBlockState());
-                if (m.changes(id)) return new ClientboundBlockUpdatePacket(u.getPos(), Block.stateById(look[id]));
+    private static Packet<?> bundle(List<Packet<?>> packets) {
+        List<Packet<? super ClientGamePacketListener>> list = new ArrayList<>();
+        for (Packet<?> p : packets) list.add((Packet<? super ClientGamePacketListener>) p);
+        return new ClientboundBundlePacket(list);
+    }
+
+    // ---- effects, as vanilla's game makes them (its LevelEventHandler and ParticleEngine) ------------------------
+
+    private static void sound(List<Packet<?>> out, SoundEvent e, BlockPos pos, float volume, float pitch) {
+        if (e == SoundEvents.EMPTY) return;
+        out.add(new ClientboundSoundPacket(BuiltInRegistries.SOUND_EVENT.wrapAsHolder(e), SoundSource.BLOCKS, pos.getX() + 0.5,
+                pos.getY() + 0.5, pos.getZ() + 0.5, volume, pitch, ThreadLocalRandom.current().nextLong()));
+    }
+
+    /** Event 2001: the break sound ((volume + 1) / 2, pitch × 0.8) and the break particles of each box of the shape. */
+    private static List<Packet<?>> breakEffects(BlockPos pos, Fx fx) {
+        List<Packet<?>> out = new ArrayList<>();
+        sound(out, fx.sound.getBreakSound(), pos, (fx.sound.getVolume() + 1f) / 2f, fx.sound.getPitch() * 0.8f);
+        BlockState p = fx.particles;
+        if (p == null || p.isAir()) return out;
+        BlockParticleOption option = new BlockParticleOption(ParticleTypes.BLOCK, p);
+        for (AABB box : p.getShape(EmptyBlockGetter.INSTANCE, pos).toAabbs()) {
+            double dx = Math.min(1.0, box.maxX - box.minX), dy = Math.min(1.0, box.maxY - box.minY), dz = Math.min(1.0, box.maxZ - box.minZ);
+            int nx = Math.max(2, (int) Math.ceil(dx / 0.25)), ny = Math.max(2, (int) Math.ceil(dy / 0.25)), nz = Math.max(2, (int) Math.ceil(dz / 0.25));
+            for (int i = 0; i < nx; i++) for (int j = 0; j < ny; j++) for (int k = 0; k < nz; k++) {
+                double fx0 = (i + 0.5) / nx, fy0 = (j + 0.5) / ny, fz0 = (k + 0.5) / nz;
+                // count 0: the game uses the three distances as the particle's own speed
+                out.add(new ClientboundLevelParticlesPacket(option, false, false, pos.getX() + fx0 * dx + box.minX, pos.getY() + fy0 * dy + box.minY,
+                        pos.getZ() + fz0 * dz + box.minZ, (float) (fx0 - 0.5), (float) (fy0 - 0.5), (float) (fz0 - 0.5), 1f, 0));
             }
-            case ClientboundSectionBlocksUpdatePacket u -> {
-                boolean[] changed = {false};
-                Short2ObjectOpenHashMap<BlockState> out = new Short2ObjectOpenHashMap<>();
-                SectionPos[] section = {null};
-                u.runUpdates((pos, state) -> {
-                    if (section[0] == null) section[0] = SectionPos.of(pos);
-                    int id = Block.getId(state);
-                    if (m.changes(id)) {
-                        changed[0] = true;
-                        state = Block.stateById(look[id]);
-                    }
-                    out.put(SectionPos.sectionRelativePos(pos), state);
-                });
-                if (changed[0]) return new ClientboundSectionBlocksUpdatePacket(section[0], out);
-            }
-            // Break effects: the block's own (a new block's carrier), not its appearance.
-            case ClientboundLevelEventPacket e when e.getType() == 2001 && e.getData() >= 0 && e.getData() < fx.length && fx[e.getData()] != e.getData() -> {
-                return new ClientboundLevelEventPacket(2001, e.getPos(), fx[e.getData()], e.isGlobalEvent());
-            }
-            case ClientboundLevelParticlesPacket p when p.particle() instanceof BlockParticleOption b
-                    && fx[Block.getId(b.getState())] != Block.getId(b.getState()) -> {
-                BlockParticleOption swapped = new BlockParticleOption(b.getType(), Block.stateById(fx[Block.getId(b.getState())]));
-                return new ClientboundLevelParticlesPacket(swapped, p.overrideLimiter(), p.alwaysShow(), p.x(), p.y(), p.z(), p.xDist(),
-                        p.yDist(), p.zDist(), p.xMaxSpeed(), p.yMaxSpeed(), p.zMaxSpeed(), p.count(), p.randomizationType());
-            }
-            case ClientboundSetEntityDataPacket d -> {
-                List<SynchedEntityData.DataValue<?>> out = null;
-                List<SynchedEntityData.DataValue<?>> items = d.packedItems();
-                for (int i = 0; i < items.size(); i++) {
-                    SynchedEntityData.DataValue<?> v = items.get(i);
-                    SynchedEntityData.DataValue<?> nv = v;
-                    if (v.serializer() == EntityDataSerializers.BLOCK_STATE && v.value() instanceof BlockState s && m.changes(Block.getId(s))) {
-                        nv = new SynchedEntityData.DataValue<>(v.id(), EntityDataSerializers.BLOCK_STATE, Block.stateById(look[Block.getId(s)]));
-                    } else if (v.serializer() == EntityDataSerializers.OPTIONAL_BLOCK_STATE && v.value() instanceof Optional<?> o
-                            && o.orElse(null) instanceof BlockState s && m.changes(Block.getId(s))) {
-                        nv = new SynchedEntityData.DataValue<>(v.id(), EntityDataSerializers.OPTIONAL_BLOCK_STATE, Optional.of(Block.stateById(look[Block.getId(s)])));
-                    }
-                    if (nv != v && out == null) out = new ArrayList<>(items);
-                    if (out != null) out.set(i, nv);
-                }
-                if (out != null) return new ClientboundSetEntityDataPacket(d.id(), out);
-            }
-            case ClientboundBundlePacket bundle -> {
-                List<Packet<? super ClientGamePacketListener>> out = new ArrayList<>();
-                boolean changed = false;
-                for (Packet<? super ClientGamePacketListener> sub : bundle.subPackets()) {
-                    Packet<? super ClientGamePacketListener> r = (Packet<? super ClientGamePacketListener>) rewrite(sub, m);
-                    changed |= r != sub;
-                    out.add(r);
-                }
-                if (changed) return new ClientboundBundlePacket(out);
-            }
-            default -> { }
         }
-        return packet;
+        return out;
+    }
+
+    /** Events 2019/2020: one hit particle on the hit face, and for 2020 the hit sound ((volume + 1) / 8, pitch × 0.5). */
+    private static List<Packet<?>> hitEffects(BlockPos pos, BlockState real, Direction face, Fx fx, boolean withSound) {
+        List<Packet<?>> out = new ArrayList<>();
+        if (withSound) sound(out, fx.sound.getHitSound(), pos, (fx.sound.getVolume() + 1f) / 8f, fx.sound.getPitch() * 0.5f);
+        BlockState p = fx.particles;
+        if (p == null || p.isAir()) return out;
+        AABB b = real.getShape(EmptyBlockGetter.INSTANCE, pos).isEmpty() ? new AABB(0, 0, 0, 1, 1, 1) : real.getShape(EmptyBlockGetter.INSTANCE, pos).bounds();
+        ThreadLocalRandom r = ThreadLocalRandom.current();
+        double x = pos.getX() + r.nextDouble() * (b.maxX - b.minX - 0.2) + 0.1 + b.minX;
+        double y = pos.getY() + r.nextDouble() * (b.maxY - b.minY - 0.2) + 0.1 + b.minY;
+        double z = pos.getZ() + r.nextDouble() * (b.maxZ - b.minZ - 0.2) + 0.1 + b.minZ;
+        switch (face) {
+            case DOWN -> y = pos.getY() + b.minY - 0.1;
+            case UP -> y = pos.getY() + b.maxY + 0.1;
+            case NORTH -> z = pos.getZ() + b.minZ - 0.1;
+            case SOUTH -> z = pos.getZ() + b.maxZ + 0.1;
+            case WEST -> x = pos.getX() + b.minX - 0.1;
+            case EAST -> x = pos.getX() + b.maxX + 0.1;
+        }
+        out.add(new ClientboundLevelParticlesPacket(new BlockParticleOption(ParticleTypes.BLOCK, p), false, false, x, y, z, 0f, 0f, 0f, 0f, 0));
+        return out;
     }
 
     // ---- chunk packets ------------------------------------------------------------------------------------------
@@ -630,55 +923,128 @@ public final class CustomBlocks {
         }
     }
 
+    /** Buffers this hook made, with the positions of blocks with entities found in the original (weak: freed with their packets). */
+    private static final Map<byte[], long[]> DONE = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final long[] NONE = new long[0];
+
     /**
-     * Rewrites the sections of a chunk packet in place (the packet may be shared by several players; rewriting
-     * twice gives the same result, since appearances are vanilla blocks that aren't changed themselves... unless a
-     * vanilla block is shown as another changed vanilla block: then the second pass would change it again, so a
-     * rewritten buffer is remembered and never rewritten twice). Section layout (LevelChunkSection.write): two
-     * shorts (block and fluid counts), the block states, then the biomes; each is one byte of bits per entry, the
-     * palette (bits 0: one number; up to 8 for blocks / 3 for biomes: a count and that many numbers; more: none, the
-     * entries are the global numbers), then the packed entries as longs.
+     * Rewrites the sections of a chunk packet in place and gives back the positions of blocks that show an entity.
+     * The packet may be shared by several players, so a rewritten buffer is remembered (with those positions) and
+     * never rewritten twice. Section layout (LevelChunkSection.write): two shorts (block and fluid counts), the
+     * block states, then the biomes; each is one byte of bits per entry, the palette (bits 0: one number; up to 8
+     * for blocks / 3 for biomes: a count and that many numbers; more: none, the entries are the global numbers), then
+     * the packed entries as longs.
      */
-    private static void rewriteChunk(ClientboundLevelChunkPacketData data, Maps m) {
+    private static long[] rewriteChunk(ClientboundLevelChunkPacketData data, Maps m, int minSectionY) {
         try {
             synchronized (data) {
                 byte[] in = (byte[]) CHUNK_BUFFER.get(data);
-                if (DONE.containsKey(in) || !hasChanged(in, m)) return;
-                byte[] out = rewriteSections(in, m.look);
-                DONE.put(out, Boolean.TRUE);
-                CHUNK_BUFFER.set(data, out);
+                long[] known = DONE.get(in);
+                if (known != null) return known;
+                Scan s = scan(in, m);
+                if (!s.changed && s.attach.length == 0) return NONE;
+                byte[] out = s.changed ? rewriteSections(in, m.look) : in;
+                long[] at = positions(in, s, m, minSectionY, data);
+                DONE.put(out, at);
+                if (out != in) CHUNK_BUFFER.set(data, out);
+                return at;
             }
         } catch (IllegalAccessException e) {
             throw new IllegalStateException(e);
         }
     }
 
-    /** Buffers this hook made (weak: freed with their packets). */
-    private static final Map<byte[], Boolean> DONE = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private record Scan(boolean changed, int[] attach) {
+    }
 
-    private static boolean hasChanged(byte[] in, Maps m) {
+    /** Whether any state in the buffer changes, and which section indices hold a state with an entity. */
+    private static Scan scan(byte[] in, Maps m) {
         Reader r = new Reader(in);
+        boolean changed = false;
+        List<Integer> withEntity = new ArrayList<>();
+        int index = 0;
         while (r.p < in.length) {
             r.p += 4;
             int bits = r.u8();
+            boolean ent = false;
             if (bits == 0) {
-                if (m.changes(r.varInt())) return true;
+                int id = r.varInt();
+                changed |= m.changes(id);
+                ent |= m.attach(id) != null;
             } else if (bits <= 8) {
                 int n = r.varInt();
-                for (int i = 0; i < n; i++) if (m.changes(r.varInt())) return true;
+                for (int i = 0; i < n; i++) {
+                    int id = r.varInt();
+                    changed |= m.changes(id);
+                    ent |= m.attach(id) != null;
+                }
                 r.p += longs(4096, bits) * 8;
             } else {
-                int count = longs(4096, bits);
-                int per = 64 / bits;
+                int count = longs(4096, bits), per = 64 / bits;
                 long mask = (1L << bits) - 1;
                 for (int i = 0; i < count; i++) {
                     long v = r.i64();
-                    for (int j = 0; j < per; j++) if (m.changes((int) ((v >>> (j * bits)) & mask))) return true;
+                    for (int j = 0; j < per; j++) {
+                        int id = (int) ((v >>> (j * bits)) & mask);
+                        changed |= m.changes(id);
+                        ent |= m.attach(id) != null;
+                    }
                 }
             }
             r.skipBiomes();
+            if (ent) withEntity.add(index);
+            index++;
         }
-        return false;
+        return new Scan(changed, withEntity.stream().mapToInt(Integer::intValue).toArray());
+    }
+
+    /** The packed positions of blocks with an entity, in the sections the scan found (decoded from the original buffer). */
+    private static long[] positions(byte[] in, Scan s, Maps m, int minSectionY, ClientboundLevelChunkPacketData data) {
+        if (s.attach.length == 0) return NONE;
+        // The chunk's x and z aren't in the buffer; ClientHook passes them by reading the packet, so read them here
+        // from the matching world chunk instead: the entries give positions inside the chunk (x, z 0..15).
+        List<Long> out = new ArrayList<>();
+        Reader r = new Reader(in);
+        int index = 0, next = 0;
+        while (r.p < in.length) {
+            r.p += 4;
+            int bits = r.u8();
+            boolean want = next < s.attach.length && s.attach[next] == index;
+            int[] palette = null;
+            if (bits == 0) {
+                int id = r.varInt();
+                if (want) for (int i = 0; i < 4096; i++) out.add(local(index, minSectionY, i));
+            } else if (bits <= 8) {
+                int n = r.varInt();
+                palette = new int[n];
+                for (int i = 0; i < n; i++) palette[i] = r.varInt();
+            }
+            if (bits != 0) {
+                int count = longs(4096, bits), per = 64 / bits;
+                long mask = (1L << bits) - 1;
+                int entry = 0;
+                for (int i = 0; i < count; i++) {
+                    long v = r.i64();
+                    for (int j = 0; j < per && entry < 4096; j++, entry++) {
+                        int e = (int) ((v >>> (j * bits)) & mask);
+                        int id = palette != null ? (e < palette.length ? palette[e] : -1) : e;
+                        if (want && m.attach(id) != null) out.add(local(index, minSectionY, entry));
+                    }
+                }
+            }
+            if (want) next++;
+            r.skipBiomes();
+            index++;
+        }
+        long[] arr = new long[out.size()];
+        for (int i = 0; i < arr.length; i++) arr[i] = out.get(i);
+        return arr;
+    }
+
+    /** A position inside the chunk (x, z 0..15, real y) packed as BlockPos; ClientHook adds the chunk's corner. */
+    private static long local(int section, int minSectionY, int entry) {
+        int x = entry & 15, z = (entry >> 4) & 15, y = entry >> 8;
+        return BlockPos.asLong(x, (minSectionY + section) * 16 + y, z);
     }
 
     private static byte[] rewriteSections(byte[] in, int[] remap) {
@@ -699,8 +1065,7 @@ public final class CustomBlocks {
                 out.write(in, r.p, len);
                 r.p += len;
             } else {
-                int count = longs(4096, bits);
-                int per = 64 / bits;
+                int count = longs(4096, bits), per = 64 / bits;
                 long mask = (1L << bits) - 1;
                 for (int i = 0; i < count; i++) {
                     long v = r.i64(), nv = 0;

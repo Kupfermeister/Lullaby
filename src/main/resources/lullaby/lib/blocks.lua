@@ -140,11 +140,34 @@ local function info_of(s)
 	return info
 end
 
+-- A block field of a state (nms/BlockFields.java), read fresh each time (register_block{ } can change it on reload).
+-- Java answers lines: name TAB kind TAB value; kinds n (number), b (boolean), t (text; "" is nil), l (list of text),
+-- s (sound: break, step, place, hit, fall, volume, pitch). US (\31) separates list entries.
+local function field_of(s, key)
+	for line in J.block_state_fields(state_id[s]):gmatch("[^\n]+") do
+		local name, kind, value = line:match("^([^\t]+)\t(.)\t(.*)$")
+		if name == key then
+			if kind == "n" then return tonumber(value) end
+			if kind == "b" then return value == "true" end
+			if kind == "t" then return value ~= "" and value or nil end
+			local parts = {}
+			for part in (value .. "\31"):gmatch("(.-)\31") do parts[#parts + 1] = part end
+			if kind == "l" then
+				if value == "" then return {} end
+				return parts
+			end
+			return { ["break"] = parts[1], step = parts[2], place = parts[3], hit = parts[4], fall = parts[5],
+				volume = tonumber(parts[6]), pitch = tonumber(parts[7]) }
+		end
+	end
+end
+
 local STATE = {
 	__index = function(s, key)
 		local info = info_of(s)
 		if key == "type" then return info.type end
 		if key == "string" then return tostring(s) end -- vanilla's text: block_state( ) reads it back
+		if I.BLOCK_FIELD[key] then return field_of(s, key) end
 		local value = info.props[key]
 		if value ~= nil then return value end
 		return state_methods[key]
@@ -187,6 +210,10 @@ arg: state | text · table · block_state | The state.
 returns: block_state
 field: type | text | The block's id, like "minecraft:oak_stairs".
 field: <property> | boolean · number · text | Each property by its name: s.facing == "north", s.waterlogged == false, s.age == 3. Can't be changed: use s:with{ }.
+field: hardness | number | How long it takes to mine, as vanilla counts it (0: at once, -1: never). Every field register_block{ } sets reads back by the same name: explosion_resistance, friction, speed_factor, jump_factor, light, requires_tool, replaceable, ignited_by_lava, push_reaction, note_instrument, map_color, loot (nil: no drops).
+field: sound | table | { break, step, place, hit, fall (sound ids), volume, pitch }.
+field: tags | list of text | Its block tags, like "minecraft:mineable/pickaxe".
+field: air · block_entity · random_ticks · solid · occludes · full_block · collision | boolean | What vanilla works out itself: is it air, does it have a block entity (chests, signs, heads), does it tick randomly, is it solid, does it hide faces behind it, is its collision a full cube, does it have collision at all.
 method: :with{ property = value, ... } | block_state | The state with these properties changed (vanilla's setValue): s:with{ facing = "south" }. s itself stays as it was.
 method: a == b | boolean | The same state (each state exists once).
 field: string | text | Vanilla's text, like "minecraft:oak_stairs[facing=north,half=bottom,...]": block_state(s.string) makes it again, and /setblock takes it.
@@ -246,13 +273,18 @@ end
 -- New and changed blocks (register_block{ }); Java does the rest (nms/CustomBlocks.java)
 -- ---------------------------------------------------------------------------------------------------------------
 
+
 local debug_getinfo = debug.getinfo -- private copy: the sandbox removes debug from scripts' reach
-local block_decls = {} -- this load's declarations, as Java's lines
-local REGISTER_BLOCK_TAKES = I.takes(0, "id", "carrier", "appearance")
+-- Java owns the block fields (nms/BlockFields.java): writable names, then (after a tab) read-only ones.
+local writable_text, readonly_text = J.block_field_names():match("^(.-)\t(.*)$")
+local WRITABLE, BLOCK_FIELD = {}, {}
+for name in writable_text:gmatch("[^\n]+") do WRITABLE[#WRITABLE + 1] = name; BLOCK_FIELD[name] = true end
+for name in readonly_text:gmatch("[^\n]+") do BLOCK_FIELD[name] = true end
+I.BLOCK_FIELD = BLOCK_FIELD -- block_state reads these (STATE above)
+local REGISTER_BLOCK_TAKES = I.takes(0, "id", "carrier", "appearance", "particles", "tags", "entity", unpack(WRITABLE))
 
 -- A block state given as text or block_state -> vanilla's text ("" when not given).
-local function state_text(a, key)
-	local v = a[key]
+local function state_text(v, key)
 	if v == nil then return "" end
 	local ok, s = pcall(lib.block_state, v)
 	if not ok then error("register_block{}: " .. key .. ": " .. tostring(s), 3) end
@@ -263,22 +295,41 @@ end
 name: register_block{ }
 kind: doing
 group: Blocks
-words: custom block new block override carrier appearance registry
-syntax: register_block{ id = text, carrier = block state, appearance = block state }
-lead: Declares a new block (an id with its own namespace, like "lullaby:ruby_ore") or changes a vanilla block (an id like "stone"). A new block is a real block on the server: /setblock, events, saving and other plugins see it by its id. It copies all settings of its carrier (hardness, sounds, tool, light) and is saved in the world as the carrier, so removing Lullaby leaves the carrier. Players' games are shown its appearance.
+words: custom block new block override carrier appearance registry hardness sound loot tool
+syntax: register_block{ id = text, carrier = block state, appearance = block state, hardness = number, sound = ..., tags = { ... }, entity = blueprint, ... }
+lead: Declares a new block (an id with its own namespace, like "lullaby:ruby_ore") or changes a vanilla block (an id like "stone"). A new block is a real block on the server: /setblock, events, saving and other plugins see it by its id. It copies all settings and tags of its carrier and is saved in the world as the carrier, so removing Lullaby leaves the carrier. Every field below is vanilla's own setting of the block, really used by the server (hardness in mining, friction when walking, loot when it breaks). Players' games are shown its appearance.
 arg: id | text | "namespace:name" for a new block; a vanilla id ("stone") to change that block.
 arg: carrier? | text · block_state | New blocks only (needed): the vanilla block it copies and is saved as.
 arg: appearance? | text · block_state | The vanilla block players see. Default: the carrier (a vanilla block: itself).
+arg: hardness? | number | How long it takes to mine, as vanilla counts it (stone 1.5, obsidian 50). 0: breaks at once, -1: never.
+arg: requires_tool? | boolean | Drops only when mined with the right tool (which tools are right: tags).
+arg: tags? | list of text | Its block tags, replacing all others, like { "mineable/pickaxe", "needs_iron_tool" }: these decide which tool mines it fast and which is right for drops (as in vanilla), and what else treats it specially.
+arg: explosion_resistance? | number | Vanilla's blast resistance (stone 6, obsidian 1200).
+arg: friction? | number | Slipperiness (vanilla 0.6, ice 0.98).
+arg: speed_factor? | number | Walking speed on it (vanilla 1, soul sand 0.4).
+arg: jump_factor? | number | Jump height from it (vanilla 1, honey 0.5).
+arg: light? | number | Light it gives, 0 to 15. Light already in the world updates when blocks near it change.
+arg: sound? | text · false · table | Its sounds: a block id to take that block's ("stone"), false for none, or { break = , step = , place = , hit = , fall = , volume = , pitch = } (sound ids, also a resource pack's; false: that one silent; missing: stone's).
+arg: particles? | text · block_state · false | The block whose particles its break and hit effects show. Default: the carrier (a vanilla block: itself). false: none.
+arg: loot? | text · false | Its loot table, like "minecraft:blocks/diamond_ore". false: drops nothing.
+arg: push_reaction? | text | What pistons do, by vanilla's names: "push_pull" (moved), "push" (pushed only), "popped" (breaks), "immoveable", "ignore_entity".
+arg: replaceable? | boolean | Placing a block into it replaces it (like grass or snow).
+arg: ignited_by_lava? | boolean | Lava sets it on fire.
+arg: note_instrument? | text | The sound of a note block on it ("harp", "bass", "bell", ...).
+arg: map_color? | number | Its color on maps: vanilla's map color id, 0 to 63.
+arg: entity? | blueprint | An entity every player who gets the block sees at its center (only in their game, never a real entity): made from this blueprint, shown with the block and gone with it.
 returns: nothing
-note: Works only while scripts load (at the top of a file). Minecraft only takes new blocks at server start: a new block (or another carrier) is written into plugins/lullaby/blocks.txt and exists from the next start on (a yellow warning says so). A block no script declares anymore stays as it was, so placed ones are kept; delete its line in blocks.txt and restart to remove it. Break effects and block particles the server sends are the block's own (the carrier's), but the game's own hit particles and hit and step sounds come from the appearance (the server can't reach them). The game works out mining speed from the appearance too: with custom_hardness off in the config, an appearance that mines differently is a red error and the block is shown as itself.
+note: Works only while scripts load (at the top of a file). Minecraft only takes new blocks at server start: a new block (or another carrier) is written into plugins/lullaby/blocks.txt and exists from the next start on (a yellow warning says so); the fields apply at once on every load. A block no script declares anymore stays as it was, so placed ones are kept; delete its line in blocks.txt and restart to remove it. A vanilla block no script changes anymore is vanilla again.
+note: Players' games work out mining speed and make the hit and break effects from the block they are shown. Where that differs from the real block (another hardness, tool, sound or particles), with custom_hardness on in the config the server does the mining as vanilla does and sends the real block's effects, so the game never decides; with it off, a block that would mine at another speed is a red error and its fields aren't used. Step and fall sounds of players are made by their own game from the appearance (the server can't reach them).
 example:
-  register_block{ id = "lullaby:ruby_ore", carrier = "stone", appearance = "redstone_ore[lit=true]" }
-  register_block{ id = "dirt", appearance = "coarse_dirt" }
+  register_block{ id = "lullaby:ruby_ore", carrier = "stone", appearance = "redstone_ore[lit=true]", hardness = 3, tags = { "mineable/pickaxe", "needs_iron_tool" }, loot = "minecraft:blocks/diamond_ore" }
+  register_block{ id = "leaf_litter", sound = "stone" }
+  register_block{ id = "lullaby:big_head", carrier = "stone", appearance = "barrier", entity = blueprint{ type = "item_display", display_data = { item = { item = "player_head" }, transformation = { scale = vec3(2, 2, 2) } } } }
 expert: Thread | main thread, like every script
-expert: Cost | declaring: a few µs each; players' games: every chunk and block update sent is checked (about 1–5 µs per chunk without changed blocks, guess, not measured)
-expert: Under the hood | new blocks are put into vanilla's block registry at plugin load (CustomBlocks.java); a hook in each player's connection swaps the appearance into every packet that shows a block
-expert: Can fail | at load: id, carrier or appearance not a block (vanilla's message), a carrier that isn't vanilla, a carrier on a vanilla block, the same id twice, used after loading; an appearance that mines differently with custom_hardness off
-expert: Reload | appearances change at once (players get their chunks again); new blocks and carriers at the next server start
+expert: Cost | declaring: a few µs each, plus up to a few ms per load for checking all tools against changed blocks; players' games: every chunk and block update sent is checked (about 1–5 µs per chunk without changed blocks, guess, not measured)
+expert: Under the hood | new blocks are put into vanilla's block registry at plugin load and fields written into vanilla's own block fields (CustomBlocks.java, BlockFields.java); a hook in each player's connection swaps the appearance into every packet that shows a block and rebuilds the effects; server mining in BreakSpeed.java
+expert: Can fail | at load: id, carrier, appearance or particles not a block (vanilla's message), a carrier that isn't vanilla, a carrier on a vanilla block, the same id twice, a field of the wrong kind (named), used after loading; an appearance that mines differently with custom_hardness off
+expert: Reload | fields, tags, appearances and entities change at once (players get their chunks again); new blocks and carriers at the next server start
 expert: Time limit | not checked: it does no work in the game while loading
 status: unconfirmed
 ]]
@@ -289,24 +340,33 @@ function lib.register_block(a)
 	if type(a.id) ~= "string" then
 		error("register_block{}: id must be text like \"lullaby:ruby_ore\" or \"stone\", got " .. I.type_name(a.id), 2)
 	end
-	local carrier, appearance = state_text(a, "carrier"), state_text(a, "appearance")
+	local fields, any = {}, false
+	for key, value in raw_next, a do
+		if key ~= "id" and key ~= "carrier" and key ~= "appearance" then fields[key] = value; any = true end
+	end
+	if a.particles ~= nil and a.particles ~= false then fields.particles = state_text(a.particles, "particles") end
+	if a.entity ~= nil then
+		local bp = I.blueprint_fields(a.entity)
+		if not bp then error("register_block{}: entity must be a blueprint (blueprint{ type = \"item_display\", ... }), got " .. I.type_name(a.entity), 2) end
+		fields.entity = bp
+	end
 	local info = debug_getinfo(2, "Sl")
-	block_decls[#block_decls + 1] = table.concat({ (a.id:gsub("[\t\n]", " ")), carrier, appearance,
-		info.source:sub(2), tostring(info.currentline) }, "\t")
+	J.block_decl((a.id:gsub("[\t\n]", " ")), state_text(a.carrier, "carrier"), state_text(a.appearance, "appearance"),
+		info.source:sub(2), tostring(info.currentline), any and I.wire(fields) or nil)
 end
 
 function I.blocks_begin()
-	block_decls = {}
 end
 
 -- After all scripts loaded: Java applies the declarations; its problems become normal reports at their lines.
 function I.blocks_declared()
-	local problems = J.blocks_declare(table.concat(block_decls, "\n"))
+	local problems = J.blocks_declare()
 	for line in problems:gmatch("[^\n]+") do
 		local kind, file, at, message = line:match("^([^\t]*)\t([^\t]*)\t([^\t]*)\t(.*)$")
 		J.report(kind, file, tonumber(at) or -1, "register_block{}", message)
 	end
 end
+
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- Blocks (places)

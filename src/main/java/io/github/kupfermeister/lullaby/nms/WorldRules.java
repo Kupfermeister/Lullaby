@@ -451,7 +451,9 @@ public final class WorldRules {
             enter(handle(c.getPlayer()), Nms.worldIdOf(c.getFrom()), cause != null ? cause : "teleport");
         }, plugin);
         pm.registerEvent(PlayerDeathEvent.class, l, EventPriority.MONITOR, (x, e) -> {
-            Player p = ((PlayerDeathEvent) e).getPlayer();
+            // PlayerDeathEvent shares EntityDeathEvent's handler list, so every mob's death arrives here too
+            if (!(e instanceof PlayerDeathEvent death)) return;
+            Player p = death.getPlayer();
             PlayerGroups.forgetLast(handle(p), Nms.worldIdOf(p.getWorld()));
         }, plugin);
         pm.registerEvent(PlayerRespawnEvent.class, l, EventPriority.NORMAL, (x, e) -> {

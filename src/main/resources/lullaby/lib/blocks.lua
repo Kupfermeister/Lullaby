@@ -303,7 +303,7 @@ syntax: register_block{ id = text, carrier = block state, appearance = block sta
 lead: Declares a new block (an id with its own namespace, like "lullaby:ruby_ore") or changes a vanilla block (an id like "stone"). A new block is a real block on the server: /setblock, events, saving and other plugins see it by its id. It copies all settings and tags of its carrier and is saved in the world as the carrier, so removing Lullaby leaves the carrier. Every field below is vanilla's own setting of the block, really used by the server (hardness in mining, friction when walking, loot when it breaks). Players' games are shown its appearance.
 arg: id | text | "namespace:name" for a new block; a vanilla id ("stone") to change that block; "#tag" ("#stairs", "#minecraft:logs") for every block in that block tag; "*" for every block (air excepted). A group takes every field except carrier and appearance.
 arg: carrier? | text · block_state | New blocks only (needed): the vanilla block it copies and is saved as.
-arg: appearance? | text · block_state | The vanilla block players see. Default: the carrier (a vanilla block: itself).
+arg: appearance? | text · block_state | The vanilla block players see. Default: the carrier (a vanilla block: itself). A vanilla block may take one of its own states: register_block{ id = "red_mushroom_block", appearance = "red_mushroom_block" } shows every mushroom block with all faces, so its other states can be the appearances of new blocks.
 arg: hardness? | number | How long it takes to mine, as vanilla counts it (stone 1.5, obsidian 50). 0: breaks at once, -1: never.
 arg: requires_tool? | boolean | Drops only when mined with the right tool (which tools are right: tags).
 arg: tags? | list of text | Its block tags, replacing all others, like { "mineable/pickaxe", "needs_iron_tool" }: these decide which tool mines it fast and which is right for drops (as in vanilla), and what else treats it specially.
@@ -312,10 +312,10 @@ arg: friction? | number | Slipperiness (vanilla 0.6, ice 0.98).
 arg: speed_factor? | number | Walking speed on it (vanilla 1, soul sand 0.4).
 arg: jump_factor? | number | Jump height from it (vanilla 1, honey 0.5).
 arg: light? | number | Light it gives, 0 to 15. Light already in the world updates when blocks near it change.
-arg: sound? | text · false · table | Its sounds on the server: a block id to take that block's ("stone"), false for none, or { break = , step = , place = , hit = , fall = , volume = , pitch = } (sound ids, also a resource pack's; false: that one silent; missing: stone's). The server plays them where vanilla's server plays block sounds (placing heard by others, steps and falls of mobs and other players). Break and hit sounds in the games don't use it: vanilla sends those as events carrying a block state or only a position, and the game takes the sound from that block (see particles; break_sound and hit_sound change them).
+arg: sound? | text · false · table | Its sounds on the server: a block id to take that block's ("stone"), false for none, or { break = , step = , place = , hit = , fall = , volume = , pitch = } (sound ids, also a resource pack's; false: that one silent; missing: stone's). The server plays them where vanilla's server plays block sounds (placing heard by others, steps and falls of mobs and other players). Break and hit sounds in the games don't use it: vanilla sends those as events carrying a block state or only a position, and the game takes the sound from that block (see particles; break_sound and hit_sound change them: hit_sound = "stone" gives stone's hit sound).
 arg: particles? | text · block_state · false | The block state put into vanilla's break event and block particle packets: the game shows its particles and plays its break sound. Default: the carrier (a vanilla block: itself). false: those packets and the hit events aren't sent (no break or hit particles and sounds). The hit events (particles and hit sound while mining) carry only a position, so the game takes them from the block it is shown: they can't be changed, only dropped.
-arg: break_sound? | boolean · table | The sound of breaking it in the games. false: none, the particles stay (vanilla's particles-only break event is sent instead, the one its straw bed uses). A table: that sound instead, with sound{ }'s fields sound, source, volume, pitch and seed (no player, pos or entity: it plays at the block for everyone who sees the break), like { sound = "block.glass.break", pitch = 0.8 }; source missing: "block" (the Blocks volume slider, as vanilla's block sounds). true or missing: vanilla's. The breaker gets it only when the server mines the block (custom_hardness on in the config); with it off, or in creative, the breaker's own game plays its normal break sound.
-arg: hit_sound? | boolean · table | The sound of hitting it while mining, for everyone, the miner too. false: none, the particles stay (vanilla's particles-only hit event is sent instead). A table: that sound instead, as for break_sound (vanilla plays the hit sound every 4 ticks, quieter than the break: about volume 0.25 and pitch 0.5 of the block's sound). true or missing: vanilla's.
+arg: break_sound? | boolean · text · table | The sound of breaking it in the games. false: none, the particles stay (vanilla's particles-only break event is sent instead, the one its straw bed uses). A block id ("stone"): that block's break sound, at the volume and pitch the game gives it. A table: that sound instead, with sound{ }'s fields sound, source, volume, pitch and seed (no player, pos or entity: it plays at the block for everyone who sees the break), like { sound = "block.glass.break", pitch = 0.8 }; source missing: "block" (the Blocks volume slider, as vanilla's block sounds). true or missing: vanilla's. The breaker gets it only when the server mines the block (custom_hardness on in the config); with it off, or in creative, the breaker's own game plays its normal break sound.
+arg: hit_sound? | boolean · text · table | The sound of hitting it while mining, for everyone, the miner too. false: none, the particles stay (vanilla's particles-only hit event is sent instead). A block id ("stone"): that block's hit sound, at the volume and pitch the game gives it. A table: that sound instead, as for break_sound (vanilla plays the hit sound every 4 ticks, quieter than the break: about volume 0.25 and pitch 0.5 of the block's sound). true or missing: vanilla's. The miner's own game also plays the hit sound of the block it is shown once, when it starts hitting: it does that by itself, so it can't be changed.
 arg: loot? | text · false | Its loot table, as the /loot command names them, like "minecraft:blocks/emerald_ore". The table decides everything about the drops (right tool, silk touch, fortune, explosions), as in vanilla. false: drops nothing. Default: vanilla's (a new block: its carrier's).
 arg: push_reaction? | text | What pistons do, by vanilla's names: "push_pull" (moved), "push" (pushed only), "popped" (breaks), "immoveable", "ignore_entity".
 arg: replaceable? | boolean | Placing a block into it replaces it (like grass or snow).
@@ -338,7 +338,13 @@ example:
     loot = "minecraft:blocks/diamond_ore",
   }
 
-  register_block{ id = "leaf_litter", sound = "stone" }
+  -- leaf litter sounds like stone: on the server (steps of others, placing) and when hit or broken
+  register_block{
+    id = "leaf_litter",
+    sound = "stone",
+    break_sound = "stone",
+    hit_sound = "stone",
+  }
 
   -- every stair takes 4 to mine; oak stairs 1
   register_block{ id = "#stairs", hardness = 4 }
@@ -651,12 +657,12 @@ kind: type
 group: Blocks
 words: part entity display block pen register_block entity name change animate
 syntax: part.block   part.name
-lead: One named entity that register_block{ } shows at one block, from block.parts (block.parts.pen). modify_entity{ } changes it, for everyone who sees that block, now and later: the same fields as on a client_entity (display_data, glowing, custom_name, ...), plus reset = true, which puts it back to how register_block{ } shows it (give no other fields then).
+lead: One named entity that register_block{ } shows at one block, from block.parts (block.parts.pen). modify_entity{ } changes it in the games that show that block right now: the same fields as on a client_entity (display_data, glowing, custom_name, ...), plus reset = true, which puts it back to how register_block{ } shows it (give no other fields then).
 field: block | block | The block it belongs to.
 field: name | text | Its name from register_block{ }'s entity list.
-note: A change belongs to this block and is saved with its chunk: players who come later see it too. It is gone when a player breaks the block, places one there or modify_block{ } puts another block there; if the block goes some other way (an explosion, a piston, a command), the change waits unused and comes back if the same block stands there again. A display's interpolation animates the change as in vanilla (give display_data's interpolation). A Minecraft update drops saved changes (a red line in the log says so). modify_entity{ } gives back false if the chunk isn't loaded or the block there has no entity of that name.
+note: A change is for animations: it lives only in the games that show the block when it is made, like the entity itself, and is never saved. A player who joins, comes back into range, rejoins or gets the chunk again sees the part as register_block{ } gives it; so does everyone after the block changes to another block or the server restarts. Changes one after the other build on each other in each game (glowing, then a scale: both). A display's interpolation animates the change as in vanilla (give display_data's interpolation). modify_entity{ } gives back false if the chunk isn't loaded or the block there has no entity of that name.
 example:
-  -- the pen on a crafting table glows after someone right-clicks the table
+  -- the pen on a crafting table glows for everyone who sees it when someone right-clicks the table
   on{ "PlayerInteractEvent", function(event)
     local block = event.clicked_block
     if event.action == "right_click_block" and block.state.type == "minecraft:crafting_table" then
@@ -670,8 +676,8 @@ expert: Java object | none kept: the block and the name live in Lua; modify_enti
 expert: Stays valid | always (it is a place and a name); changing it does nothing and gives false while the block there has no entity of that name
 expert: Compare | == works: one object per block and name
 expert: Cost | modify_entity{ } on it 20–100 µs plus one packet per player who sees the block (guess, not measured)
-expert: Under the hood | BlockParts.java: the entity's data made as modify_entity{ } would make it, kept per block and saved in the chunk (lullaby:block_parts); every game showing the block gets vanilla's entity data packet
-expert: Reload | changes stay; a reload that renames or removes the entity leaves its old change unused
+expert: Under the hood | BlockParts.java: the entity's data made as modify_entity{ } would make it, sent as vanilla's entity data packet to each game showing the block; each player's hook remembers it only while that game shows the entity
+expert: Reload | changes stay in the games until they show the block anew
 status: unconfirmed
 ]]
 local BLOCK_PART_META = {
@@ -748,7 +754,6 @@ example:
       }
     end
   end }
-note: Another block there (another id) also drops the changes modify_entity{ } made to its block_parts; the same block with other properties keeps them.
 expert: Thread | main thread, like every script
 expert: Cost | 5–50 µs plus, with physics, the neighbors' updates, and one packet per player who sees the block (guess, not measured)
 expert: Under the hood | as vanilla's SetBlockCommand: ServerLevel.setBlock with UPDATE_CLIENTS and UPDATE_SKIP_ALL_SIDEEFFECTS (physics false, like strict); physics true: Block.updateFromNeighbourShapes, the named properties put back, setBlock with UPDATE_CLIENTS and UPDATE_SKIP_BLOCK_ENTITY_SIDEEFFECTS, then updateNeighboursOnBlockSet. The table form reads the state there first (Nms.blockStateCarry keeps the properties by name)

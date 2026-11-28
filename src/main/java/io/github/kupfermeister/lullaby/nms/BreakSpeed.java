@@ -220,13 +220,18 @@ public final class BreakSpeed {
                     STAGES.remove(player.getId());
                     player.connection.send(new ClientboundBlockDestructionPacket(crackId(player), pos, -1));
                     MINING.remove(player);
+                    pause(player);
                     if (!mode.destroyBlock(pos)) player.connection.send(new ClientboundBlockUpdatePacket(pos, player.level().getBlockState(pos)));
                     continue;
                 }
+                // other players: vanilla's server stage ((int) (progress × 10), 0 even at no progress); the breaker:
+                // the stage the game shows for its own mining (MultiPlayerGameMode.getDestroyStage: none while the
+                // progress is 0, as on a block that never breaks)
                 int stage = Math.min(9, (int) (progress * 10.0F));
                 if (CustomBlocks.hasWorldHardness(player.level(), state)) STAGES.put(player.getId(), stage);
                 else STAGES.remove(player.getId());
-                if (last == null || last[0] != stage || last[1] != pos.asLong()) {
+                if (progress <= 0.0F) stage = -1;
+                if (last == null ? stage >= 0 : last[0] != stage || last[1] != pos.asLong()) {
                     player.connection.send(new ClientboundBlockDestructionPacket(crackId(player), pos, stage));
                     MINING.put(player, new long[] {stage, pos.asLong()});
                 }
@@ -239,6 +244,22 @@ public final class BreakSpeed {
             return p.hasDisconnected();
         });
     }
+
+    /**
+     * The server finished mining a block for this player. A game that finishes a block itself waits 5 ticks before it
+     * starts the next one (MultiPlayerGameMode: destroyDelay = 5, its start comes on the 6th tick); a game at 0 never
+     * finishes one, so it would start the next block at once. Its next start is held back until then (the hook).
+     */
+    private static void pause(ServerPlayer player) {
+        Channel channel = player.connection.connection.channel;
+        ChannelHandlerContext ctx = channel == null ? null : channel.pipeline().context(NAME);
+        if (ctx == null) return;
+        long until = System.nanoTime() + PAUSE_NANOS;
+        channel.eventLoop().execute(() -> ((Hook) ctx.handler()).pausedUntil = until);
+    }
+
+    /** Vanilla's 5 ticks of destroyDelay plus the tick of the start itself, at 20 ticks a second. */
+    private static final long PAUSE_NANOS = 6 * 50_000_000L;
 
     /**
      * The crack overlay's number for the breaker's own game: not their entity number, which their game uses for its
@@ -273,6 +294,10 @@ public final class BreakSpeed {
         /** The block being hit (packed position) or NONE; and whether the game had 0 then (so it can't break it itself). */
         private long started = NONE;
         private boolean startedHeld;
+        /** After a block the server mined: starts before this time (System.nanoTime) wait, as the game's own pause. */
+        long pausedUntil;
+        /** The start waiting for the pause to end, or null. */
+        private ServerboundPlayerActionPacket waiting;
 
         Hook(ServerPlayer player, AttributeInstance real) {
             this.player = player;
@@ -299,6 +324,28 @@ public final class BreakSpeed {
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
             if (msg instanceof ServerboundPlayerActionPacket a) {
+                if (a.getAction() == ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK && !player.getAbilities().instabuild) {
+                    long wait = pausedUntil - System.nanoTime();
+                    if (wait > 0) {
+                        // the game's own pause after a finished block: the start arrives when it would have been sent
+                        boolean first = waiting == null;
+                        waiting = a;
+                        if (first) ctx.executor().schedule(() -> {
+                            ServerboundPlayerActionPacket start = waiting;
+                            waiting = null;
+                            if (start != null) {
+                                started = start.getPos().asLong();
+                                startedHeld = !player.getAbilities().instabuild;
+                                ctx.fireChannelRead(start);
+                            }
+                        }, wait, java.util.concurrent.TimeUnit.NANOSECONDS);
+                        return;
+                    }
+                } else if (waiting != null && a.getAction() == ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK
+                        && a.getPos().equals(waiting.getPos())) {
+                    waiting = null; // given up before it started: the server never sees either
+                    return;
+                }
                 switch (a.getAction()) {
                     case START_DESTROY_BLOCK -> {
                         started = a.getPos().asLong();

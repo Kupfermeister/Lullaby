@@ -246,15 +246,22 @@ public final class CustomBlocks {
         return out;
     }
 
-    /** A part changed (BlockParts): every player in the world whose game shows it gets vanilla's entity data packet. */
-    static void showPartChange(ServerLevel level, BlockPos pos, String name, List<SynchedEntityData.DataValue<?>> all) {
+    /**
+     * A part changes (BlockParts): for every player in the world, {@code change} gets what that game was told about
+     * the part before (null: nothing, as register_block{ } gives it) and gives the part after. The hook remembers it
+     * and, if its game shows the part, sends vanilla's entity data packet. Main thread.
+     */
+    static void changePart(ServerLevel level, BlockPos pos, String name,
+            java.util.function.Function<List<SynchedEntityData.DataValue<?>>, BlockParts.Result> change) {
+        BlockPos at = pos.immutable();
         for (ServerPlayer player : level.players()) {
             Channel channel = player.connection.connection.channel;
             if (channel == null) continue;
             ChannelHandlerContext ctx = channel.pipeline().context(NAME);
             if (ctx == null || !(ctx.handler() instanceof ClientHook hook)) continue;
-            BlockPos at = pos.immutable();
-            channel.eventLoop().execute(() -> hook.partChanged(ctx, at, name, all));
+            BlockParts.Result r = change.apply(hook.told(at, name));
+            hook.remember(at, name, r.keep());
+            channel.eventLoop().execute(() -> hook.partChanged(ctx, at, name, r));
         }
     }
 
@@ -542,7 +549,9 @@ public final class CustomBlocks {
                     newTags.remove(block);
                     showing = c != null ? c.carrier : null;
                 }
-                if (showing != null && showing.getBlock() != block) look.put(block, showing);
+                // A state of the block itself counts when the script gave it (appearance = "red_mushroom_block[up=true]":
+                // every state of the block is shown as that one, so its other states are free for new blocks).
+                if (showing != null && (showing.getBlock() != block || showing == shown)) look.put(block, showing);
             } catch (RuntimeException e) {
                 String msg = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
                 problems.add(problem("error", d, msg.startsWith("register_block{}") ? msg : "register_block{}: " + msg));
@@ -732,7 +741,20 @@ public final class CustomBlocks {
         if (v == null || Boolean.TRUE.equals(v)) return null;
         if (Boolean.FALSE.equals(v)) return Packets.BlockSound.SILENT;
         if (v instanceof Wire.Table t && t.kind < 0) return Packets.blockSound(f.table(field));
-        throw f.wrong(field, "true, false or a sound like { sound = \"block.glass.break\" }", v);
+        if (v instanceof String s) {
+            // a block id: that block's vanilla break or hit sound, at the volume and pitch the game plays it with
+            // (break event 2001: (volume + 1) / 2, pitch × 0.8; ClientLevel.playBreakingSound: (volume + 1) / 8, pitch × 0.5)
+            Identifier id = Identifier.tryParse(s);
+            Block b = id == null ? null : BuiltInRegistries.BLOCK.getOptional(id).orElse(null);
+            if (b != null) {
+                SoundType st = (SoundType) BlockFields.original(b.defaultBlockState(), "sound");
+                boolean hit = field.equals("hit_sound");
+                SoundEvent e = hit ? st.getHitSound() : st.getBreakSound();
+                return new Packets.BlockSound(BuiltInRegistries.SOUND_EVENT.wrapAsHolder(e), SoundSource.BLOCKS,
+                        (st.getVolume() + 1.0F) / (hit ? 8.0F : 2.0F), st.getPitch() * (hit ? 0.5F : 0.8F), false, 0);
+            }
+        }
+        throw f.wrong(field, "true, false, a block id (its sound) or a sound like { sound = \"block.glass.break\" }", v);
     }
 
     private static final String HARDNESS_OFF = ", so the game would mine it at another speed than the server."
@@ -894,7 +916,6 @@ public final class CustomBlocks {
             if (e instanceof PlayerJoinEvent join) hook(((org.bukkit.craftbukkit.entity.CraftPlayer) join.getPlayer()).getHandle());
         }, plugin);
         Bukkit.getPluginManager().registerEvent(ServerResourcesReloadedEvent.class, LISTENER, EventPriority.MONITOR, (l, e) -> applyTags(), plugin);
-        BlockParts.start(plugin); // changed named parts of blocks: read with their chunks
         for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) hook(player);
     }
 
@@ -998,6 +1019,36 @@ public final class CustomBlocks {
         private final ServerPlayer player;
         /** Chunk → block position → the entities shown there. */
         private final Long2ObjectOpenHashMap<Long2ObjectOpenHashMap<Shown>> shown = new Long2ObjectOpenHashMap<>();
+        /**
+         * Block position → part name → what this game was told by modify_entity{ } (BlockParts), kept while it shows
+         * that entity: written on the main thread (so the next change builds on it), dropped on Netty's when the
+         * entity goes or comes anew.
+         */
+        private final java.util.concurrent.ConcurrentHashMap<Long, Map<String, List<SynchedEntityData.DataValue<?>>>> told =
+                new java.util.concurrent.ConcurrentHashMap<>();
+
+        /** What this game was told about the part, or null (as register_block{ } gives it). Any thread. */
+        List<SynchedEntityData.DataValue<?>> told(BlockPos pos, String name) {
+            Map<String, List<SynchedEntityData.DataValue<?>>> at = told.get(pos.asLong());
+            return at == null ? null : at.get(name);
+        }
+
+        /** Remembers what the game is told (null: as register_block{ } gives it). Main thread. */
+        void remember(BlockPos pos, String name, List<SynchedEntityData.DataValue<?>> data) {
+            if (data == null) {
+                told.computeIfPresent(pos.asLong(), (k, at) -> {
+                    Map<String, List<SynchedEntityData.DataValue<?>>> rest = new HashMap<>(at);
+                    rest.remove(name);
+                    return rest.isEmpty() ? null : Map.copyOf(rest);
+                });
+            } else {
+                told.compute(pos.asLong(), (k, at) -> {
+                    Map<String, List<SynchedEntityData.DataValue<?>>> next = at == null ? new HashMap<>() : new HashMap<>(at);
+                    next.put(name, data);
+                    return Map.copyOf(next);
+                });
+            }
+        }
 
         /** The entities shown at one block: their ids, how they are placed, and the block they belong to. */
         private record Shown(int[] ids, Placed[] parts, Block block) {
@@ -1032,7 +1083,10 @@ public final class CustomBlocks {
                     for (long pos : at) spawn(key, BlockPos.of(pos).offset(chunk.x() << 4, 0, chunk.z() << 4), m, after);
                 }
                 case ClientboundForgetLevelChunkPacket f -> removeChunk(ChunkKey(f.pos().x(), f.pos().z()), after);
-                case ClientboundRespawnPacket r -> shown.clear(); // the game forgets all entities
+                case ClientboundRespawnPacket r -> { // the game forgets all entities
+                    shown.clear();
+                    told.clear();
+                }
                 case ClientboundBlockUpdatePacket u -> {
                     BlockPos pos = u.getPos();
                     blockChanged(pos, u.getBlockState(), m, after);
@@ -1145,6 +1199,7 @@ public final class CustomBlocks {
         private void removeChunk(long chunk, List<Packet<?>> after) {
             Long2ObjectOpenHashMap<Shown> ids = shown.remove(chunk);
             if (ids == null || ids.isEmpty()) return;
+            for (long pos : ids.keySet()) told.remove(pos);
             it.unimi.dsi.fastutil.ints.IntArrayList all = new it.unimi.dsi.fastutil.ints.IntArrayList();
             for (Shown at : ids.values()) all.addElements(all.size(), at.ids);
             after.add(new ClientboundRemoveEntitiesPacket(all.toIntArray()));
@@ -1174,6 +1229,7 @@ public final class CustomBlocks {
             }
             if (old != null) {
                 ids.remove(pos.asLong());
+                told.remove(pos.asLong());
                 after.add(new ClientboundRemoveEntitiesPacket(old.ids));
             }
             if (now != null) spawnAs(chunk, pos, state, m, after);
@@ -1197,23 +1253,26 @@ public final class CustomBlocks {
                 int id = ids[i] = IDS.getAndDecrement();
                 after.add(new ClientboundAddEntityPacket(id, UUID.randomUUID(), pos.getX() + 0.5 + p.x, pos.getY() + 0.5 + p.y,
                         pos.getZ() + 0.5 + p.z, p.pitch, p.yaw, p.type, 0, Vec3.ZERO, p.yaw));
-                List<SynchedEntityData.DataValue<?>> changed = BlockParts.changed(player.level().dimension(), pos, state.getBlock(), p.name);
-                List<SynchedEntityData.DataValue<?>> data = changed != null ? changed : p.data;
-                if (!data.isEmpty()) after.add(new ClientboundSetEntityDataPacket(id, data));
+                if (!p.data.isEmpty()) after.add(new ClientboundSetEntityDataPacket(id, p.data));
             }
+            told.remove(pos.asLong()); // shown anew: as register_block{ } gives it
             shown.computeIfAbsent(chunk, k -> new Long2ObjectOpenHashMap<>()).put(pos.asLong(), new Shown(ids, parts, state.getBlock()));
         }
 
         /** A named part at pos changed (modify_entity{ } on a block_part): its entity here gets every value (Netty's thread). */
-        void partChanged(ChannelHandlerContext ctx, BlockPos pos, String name, List<SynchedEntityData.DataValue<?>> all) {
+        void partChanged(ChannelHandlerContext ctx, BlockPos pos, String name, BlockParts.Result r) {
             Long2ObjectOpenHashMap<Shown> at = shown.get(ChunkKey(pos.getX() >> 4, pos.getZ() >> 4));
-            int[] ids = at == null || at.get(pos.asLong()) == null ? null : at.get(pos.asLong()).ids;
-            BlockState real = stateAt(pos);
-            Placed[] parts = real == null || maps == null ? null : maps.attach(Block.getId(real));
-            if (ids == null || parts == null || parts.length != ids.length) return;
-            for (int i = 0; i < parts.length; i++) {
-                if (name.equals(parts[i].name)) ctx.writeAndFlush(new ClientboundSetEntityDataPacket(ids[i], all));
+            Shown s = at == null ? null : at.get(pos.asLong());
+            boolean sent = false;
+            if (s != null) {
+                for (int i = 0; i < s.parts.length; i++) {
+                    if (!name.equals(s.parts[i].name)) continue;
+                    ctx.writeAndFlush(new ClientboundSetEntityDataPacket(s.ids[i], r.all()));
+                    sent = true;
+                }
             }
+            // the game shows it: it has this now (again, if it was shown anew in between); else it never got it
+            remember(pos, name, sent ? r.keep() : null);
         }
     }
 

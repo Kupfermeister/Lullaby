@@ -77,6 +77,8 @@ public final class Docs {
     // set: lines per page (field, how a script assigns it), and the rows of each object page (see objects()).
     private static final Map<String, List<String[]>> SETS = new HashMap<>();
     private static final Map<String, List<String[]>> PROPS = new LinkedHashMap<>();
+    // Where each field: line is, "OWNER.NAME" -> "file:line", so a field page's Edit button opens that very line.
+    private static final Map<String, String> FIELD_LINES = new HashMap<>();
 
     record Entry(Map<String, String> f, List<String[]> args, List<String[]> expert, Set<String> uses,
                  Set<String> usedBy, List<String[]> fields, List<String[]> tree, List<String[]> methods) {
@@ -102,6 +104,8 @@ public final class Docs {
         // First the guide (its first page is the site's landing page; Lua is explained in it): it leads the sidebar.
         read(here.resolve("guide.txt"), "tools/docs/guide.txt", entries, bodies);
         for (Path file : files) read(file, "src/main/resources/lullaby/lib/" + file.getFileName(), entries, bodies);
+        // Lua itself (its syntax and the standard functions scripts get): the last section of the side list.
+        read(here.resolve("lua.txt"), "tools/docs/lua.txt", entries, bodies);
         checkDocumented(files, entries);
         checkFieldsFrom(entries);
         checkTreeFrom(entries);
@@ -109,7 +113,9 @@ public final class Docs {
         events(entries, minecraft);
         checkExpertRows(entries);
         fresh(entries);
-        objects(entries); // after fresh: a generated object page takes its marks from the page it is made from
+        objects(entries);
+        fieldPages(entries); // after fresh: a field page takes its marks from its owner's page
+        sections(entries);
 
         // Connections: documented library functions and raw Java functions called inside each body.
         for (Entry e : List.copyOf(entries.values())) {
@@ -323,7 +329,11 @@ public final class Docs {
             // `key: value` per line; an indented line (tab or 2 spaces) or an empty line continues the key before it,
             // keeping the line break (for `example:` code).
             String last = null;
+            int blockLine = 1 + (int) text.substring(0, m.start()).chars().filter(c -> c == '\n').count();
+            List<String> fieldNames = new ArrayList<>();
+            List<Integer> fieldAt = new ArrayList<>();
             for (String line : m.group(1).split("\n", -1)) {
+                blockLine++;
                 if (last != null && (line.isBlank() || line.startsWith("\t") || line.startsWith("  "))) {
                     String more = line.startsWith("\t") ? line.substring(1) : line.startsWith("  ") ? line.substring(2) : "";
                     f.merge(last, more, (a, b) -> a.isEmpty() ? b : a + "\n" + b);
@@ -334,7 +344,11 @@ public final class Docs {
                 String key = line.substring(0, colon).trim(), value = line.substring(colon + 1).trim();
                 last = null;
                 if (key.equals("arg")) args.add(split(value, 3));
-                else if (key.equals("field")) fields.add(split(value, 3));
+                else if (key.equals("field")) {
+                    fields.add(split(value, 3));
+                    fieldNames.add(fields.get(fields.size() - 1)[0]);
+                    fieldAt.add(blockLine);
+                }
                 else if (key.equals("tree")) tree.add(split(value, 3));
                 else if (key.equals("method")) methods.add(split(value, 3));
                 else if (key.equals("expert")) expert.add(split(value, 2));
@@ -352,6 +366,7 @@ public final class Docs {
             int at = m.group(2) != null ? m.start(2) : m.start();
             int line = 1 + (int) text.substring(0, at).chars().filter(c -> c == '\n').count();
             f.put("src", src + ":" + line);
+            for (int i = 0; i < fieldNames.size(); i++) FIELD_LINES.put(id + "." + fieldNames.get(i), src + ":" + fieldAt.get(i));
             int first = 1 + (int) text.substring(0, m.start()).chars().filter(c -> c == '\n').count();
             // the doc block and the function line below it (a topic page: the block alone)
             int end = m.group(2) != null ? line : (int) text.substring(0, m.end()).chars().filter(c -> c == '\n').count();
@@ -723,43 +738,115 @@ public final class Docs {
                             id.equals(o.id()) ? "" : id});
                 }
             }
-            Entry page = o;
-            if (!o.f().get("kind").equals("type")) {
-                Map<String, String> f = new LinkedHashMap<>();
-                String pageId = "object:" + o.id();
-                f.put("id", pageId);
-                f.put("name", o.id());
-                f.put("kind", "type");
-                f.put("object-of", o.id());
-                StringJoiner syntax = new StringJoiner("   ");
-                for (int i = 0; i < rows.size() && i < 6; i++) if (rows.get(i)[0].matches("\\w+")) syntax.add(o.id() + "." + rows.get(i)[0]);
-                if (rows.size() > 6) syntax.add("...");
-                if (syntax.length() > 0) f.put("syntax", syntax.toString());
-                String parent = o.f().get("is");
-                f.put("lead", "Everything a script can read on a " + o.id()
-                        + (parent != null ? " (its own fields, then every field of " + parent + ")" : "")
-                        + ", and how to change what can be changed. A field with nothing under change can only be read.");
-                for (String k : List.of("status", "src", "fresh", "freshAs", "freshDate")) {
-                    if (o.f().containsKey(k)) f.put(k, o.f().get(k));
+            // The type and its maker are one page (jft 2026-11-29: "types + constructors"): vec3( ) carries the
+            // fields of a vec3. Old links to "object:vec3" still lead there.
+            o.f().merge("also", "object:" + o.id(), (a, b) -> a + " " + b);
+            o.f().put("group", "Types");
+            if (madeBy.containsKey(o.id())) o.f().put("madeBy", String.join(" ", madeBy.get(o.id())));
+            // "Taken by": every action with an argument of this type (or of a type that is this one, player is entity).
+            List<String> takenBy = new ArrayList<>();
+            for (Entry d : entries.values()) {
+                if (!"doing".equals(d.f().get("kind"))) continue;
+                boolean takes = false;
+                for (String[] a : d.args()) for (String t : a[1].split("·")) {
+                    if (chain.contains(t.trim().replaceFirst("^list of ", ""))) takes = true;
                 }
-                StringJoiner words = new StringJoiner(" ", "fields properties object read change ", "");
-                for (String[] row : rows) words.add(row[0]);
-                f.put("words", words.toString());
-                page = new Entry(f, new ArrayList<>(), new ArrayList<>(), new LinkedHashSet<>(), new LinkedHashSet<>(),
-                        new ArrayList<>(), new ArrayList<>(), new ArrayList<>(o.methods()));
-                o.f().put("object", pageId);
-                entries.put(pageId, page);
+                if (takes || chain.contains(d.f().get("sets"))) takenBy.add(d.id());
             }
-            page.f().put("group", "Objects");
-            if (madeBy.containsKey(o.id())) page.f().put("madeBy", String.join(" ", madeBy.get(o.id())));
-            PROPS.put(page.id(), rows);
+            if (!takenBy.isEmpty()) o.f().put("takenBy", String.join(" ", takenBy));
+            PROPS.put(o.id(), rows);
+        }
+    }
+
+    // ---- field pages -----------------------------------------------------------------------------------------
+
+    /**
+     * One page per field of every object (jft 2026-11-29: every field has a page, also the same name on another
+     * object and the ones taken over from a parent, player.health and entity.health are two pages). Id
+     * "field:OWNER.NAME", name just the field's name (the side list shows only that; the page says whose it is).
+     * Sub group "Settable" (a doing page changes it, or a plain assignment) or "Read only". "change" holds the code
+     * that sets it, made from the changing page: modify_entity{ entity = player, health = … }.
+     * A row naming several fields at once ("air · block_entity · solid") gives one page each; "<property>" (a stand
+     * in for many names) gives one page of that name.
+     */
+    private static void fieldPages(Map<String, Entry> entries) {
+        for (var p : new ArrayList<>(PROPS.entrySet())) {
+            Entry owner = entries.get(p.getKey());
+            for (String[] row : p.getValue()) {
+                for (String one : row[0].split("\\s*·\\s*")) {
+                    String name = one.trim();
+                    if (name.isEmpty()) continue;
+                    String id = "field:" + owner.id() + "." + name;
+                    Map<String, String> f = new LinkedHashMap<>();
+                    f.put("id", id);
+                    f.put("name", name);
+                    f.put("kind", "field");
+                    f.put("group", "Fields");
+                    boolean settable = !row[3].isEmpty() || !row[4].isEmpty();
+                    f.put("sub", settable ? "Settable" : "Read only");
+                    f.put("owner", owner.id());
+                    f.put("type", row[1]);
+                    if (!row[5].isEmpty()) f.put("from", row[5]);
+                    f.put("syntax", owner.id() + "." + name);
+                    if (!row[2].isEmpty()) f.put("lead", row[2]);
+                    StringJoiner change = new StringJoiner("\n");
+                    if (!row[3].isEmpty()) {
+                        Entry by = entries.get(row[3]);
+                        change.add(row[3] + "{ " + by.f().get("sets") + " = " + owner.id() + ", " + name + " = … }");
+                        f.put("setBy", row[3]);
+                    }
+                    if (!row[4].isEmpty()) change.add(row[4]);
+                    if (change.length() > 0) f.put("change", change.toString());
+                    String from = row[5].isEmpty() ? owner.id() : row[5];
+                    String line = FIELD_LINES.get(from + "." + row[0]);
+                    f.put("src", line != null ? line : owner.f().get("src"));
+                    for (String k : List.of("status", "fresh", "freshAs", "freshDate")) {
+                        if (owner.f().containsKey(k)) f.put(k, owner.f().get(k));
+                    }
+                    f.put("words", "field " + owner.id() + (row[5].isEmpty() ? "" : " " + row[5]));
+                    entries.put(id, new Entry(f, new ArrayList<>(), new ArrayList<>(), new LinkedHashSet<>(),
+                            new LinkedHashSet<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>()));
+                }
+            }
+        }
+    }
+
+    // ---- sections ----------------------------------------------------------------------------------------------
+
+    /**
+     * The side list's sections (jft 2026-11-29), one rule each, nothing by hand: Guide, Events, Actions (doing
+     * pages), Registries (doing pages named register_...), Types (type pages and the makers that carry an object's
+     * fields), Fields (field pages), Functions (every other reading page), and the Java door and Lua as written in
+     * their doc blocks (Lua's own functions and syntax, tools/docs/lua.txt, at the bottom). The topic a page was
+     * written under stays in "topic" (a search word).
+     */
+    private static void sections(Map<String, Entry> entries) {
+        for (Entry e : entries.values()) {
+            var f = e.f();
+            String kind = f.get("kind"), group = f.get("group"), id = e.id();
+            if (f.containsKey("sub") && kind.equals("event")) continue; // generated events keep Events
+            String section;
+            if (kind.equals("guide")) section = "Guide";
+            else if (kind.equals("event")) section = "Events";
+            else if (kind.equals("java")) section = "Java";
+            else if (kind.equals("field")) section = "Fields";
+            else if (group.equals("Lua") || group.equals("Java door")) section = group;
+            else if (kind.equals("doing")) section = id.startsWith("register_") ? "Registries" : "Actions";
+            else if (kind.equals("type") || PROPS.containsKey(id)) section = "Types";
+            else section = "Functions";
+            if (!section.equals(group)) f.put("topic", group);
+            f.put("group", section);
         }
     }
 
     // ---- builders --------------------------------------------------------------------------------------------
 
     private static String json(List<Entry> list, String minecraft) {
-        StringBuilder b = new StringBuilder("{\"version\":1,\"minecraft\":").append(q(minecraft)).append(",\"entries\":[");
+        StringBuilder b = new StringBuilder("{\"version\":1,\"minecraft\":").append(q(minecraft));
+        // Built on a PC (not on GitHub, which sets CI): the project folder, so each page's Edit button opens VS Code at
+        // the page's line. The published site has none: its Edit button opens GitHub's editor.
+        if (System.getenv("CI") == null) b.append(",\"local\":").append(q(Path.of("").toAbsolutePath().toString().replace('\\', '/')));
+        b.append(",\"entries\":[");
         for (int i = 0; i < list.size(); i++) {
             Entry e = list.get(i);
             if (i > 0) b.append(',');
@@ -811,6 +898,7 @@ public final class Docs {
         StringBuilder b = new StringBuilder("# Lullaby library (Minecraft " + minecraft + ")\n\nGenerated by tools/docs/Docs.java; do not edit.\n");
         for (Entry e : list) {
             var f = e.f();
+            if (f.get("kind").equals("field")) continue; // the owner's table lists them all
             b.append("\n## ").append(f.get("name"));
             if (f.containsKey("fresh")) b.append(" *(").append(f.get("freshAs")).append(", ").append(f.get("freshDate")).append(")*");
             b.append("\n\n`").append(f.getOrDefault("syntax", f.get("name"))).append("`\n");
@@ -877,7 +965,8 @@ public final class Docs {
         Map<String, String[]> own = new TreeMap<>(), also = new TreeMap<>(), lua = new TreeMap<>();
         for (Entry e : list) {
             String kind = e.f().get("kind");
-            if (kind.equals("java")) continue; // raw Java functions: scripts never write their names
+            // raw Java functions: scripts never write their names; a field name belongs to many pages
+            if (kind.equals("java") || kind.equals("field")) continue;
             String[] target = {e.id(), e.f().get("name")};
             own.putIfAbsent(e.id(), target);
             for (String w : e.f().get("name").split("[^\\w.]+")) if (w.matches("[A-Za-z_][\\w.]*")) own.putIfAbsent(w, target);
@@ -901,8 +990,7 @@ public final class Docs {
         // Classes first, each followed by a blank line, so none is bound to the function of the same name below.
         Set<String> classes = new TreeSet<>();
         for (Entry e : list) {
-            // generated object pages repeat their reading page's fields and methods, which give the class already
-            if (e.f().containsKey("sub") || e.f().containsKey("object-of")) continue;
+            if (e.f().containsKey("sub")) continue;
             if (!e.fields().isEmpty() || !e.methods().isEmpty()) classes.add(e.id());
             List<String> words = new ArrayList<>();
             for (String[] a : e.args()) words.add(a[1]);
@@ -946,7 +1034,7 @@ public final class Docs {
         Set<String> tables = new HashSet<>(); // "java" of java.class: declared once, before its first function
         for (Entry e : list) {
             String kind = e.f().get("kind");
-            if (kind.equals("java") || kind.equals("type") || kind.equals("lua") || kind.equals("guide") || e.f().containsKey("sub")) continue;
+            if (kind.equals("java") || kind.equals("type") || kind.equals("field") || kind.equals("lua") || kind.equals("guide") || e.f().containsKey("sub")) continue;
             b.append('\n');
             int dot = e.id().indexOf('.');
             if (dot > 0 && tables.add(e.id().substring(0, dot))) b.append(e.id(), 0, dot).append(" = {}\n");

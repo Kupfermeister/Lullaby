@@ -66,7 +66,11 @@ public final class Codecs {
      */
     private static final String[] KINDS = {"block_pos", "section_pos", "chunk_pos", "vec3", "yaw_pitch", "quaternion",
             "aabb", "bounding_box", "global_pos", "location", "block_state", "player", "world", "block", "item_stack",
-            "text_component", "components", "entity", "chunk", "damage"};
+            "text_component", "components", "entity", "chunk", "damage", "color"};
+
+    /** A color going to Lua (display_data's glow_color, background): ARGB, sent as a color value (values.lua). */
+    public record Argb(int value) {
+    }
 
     private static RegistryOps<Object> luaOps;
     private static RegistryOps<Tag> nbtOps;
@@ -233,6 +237,10 @@ public final class Codecs {
             case "item_stack" -> {
                 // lazy.lua puts the item's current slot at [true] while the table is on the wire
                 return new ItemRef((ItemStack) slots.apply(((Number) t.hash.get(Boolean.TRUE)).intValue()));
+            }
+            case "color" -> {
+                // a color inside a codec table: one ARGB number, as vanilla's color codecs take it
+                return (double) Fields.argbOf(t);
             }
             case "text_component" -> {
                 t.kind = -1; // a text_component is a plain table in codec shape
@@ -583,11 +591,20 @@ public final class Codecs {
             for (Object item : l) out.add(treeOut(item, addSlot));
             return out;
         }
+        if (v instanceof WorldFields.BlockAt b) return marker("block", b.world(), (double) b.x(), (double) b.y(), (double) b.z());
+        if (v instanceof Argb c) return marker("color", (double) (c.value() & 0xFFFFFFFFL));
         if (v instanceof org.joml.Vector3fc) return marker("vec3", DisplayData.parts(v));
         if (v instanceof org.joml.Quaternionfc) return marker("quaternion", DisplayData.parts(v));
         if (v instanceof BlockState s) return marker("block_state", Block.getId(s));
         if (v instanceof ItemStack s) return marker("item_stack", addSlot.applyAsInt(s.copy()));
         if (v instanceof Component c) return marker("text_component", componentTree(c, addSlot, new int[1]));
+        // an entity: its UUID and slot (0 for a player, found by its UUID); an effect: id, amplifier, ticks, ambient,
+        // particles, icon (as ToLua's PotionEffect)
+        if (v instanceof net.minecraft.world.entity.Entity e) return marker("entity", e.getUUID().toString(),
+                (double) (e instanceof net.minecraft.server.level.ServerPlayer ? 0 : addSlot.applyAsInt(new Entities.Ref(e))));
+        if (v instanceof net.minecraft.world.effect.MobEffectInstance m) return marker("effect",
+                m.getEffect().unwrapKey().orElseThrow().identifier().toString(), (double) m.getAmplifier(),
+                (double) m.getDuration(), m.isAmbient(), m.isVisible(), m.showIcon());
         return v;
     }
 

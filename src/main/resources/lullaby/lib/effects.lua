@@ -299,3 +299,92 @@ function lib.stop_sound(a)
 	J.stop_sound(I.wire(action_table(a, "stop_sound")))
 end
 
+
+--[[doc
+name: title{ }
+kind: doing
+group: Effects
+words: title subtitle big text screen fade times clear reset announce
+syntax: title{ player = player | players = { player, ... }, title = text | text_component, subtitle = text | text_component, fade_in = ticks, stay = ticks, fade_out = ticks, clear = boolean, reset = boolean }
+lead: The big text in the middle of the screen, with everything vanilla's /title can do. Give what you need: a title, a subtitle (it shows together with the next title), the times, or clear (takes the title away) and reset (also sets the times back to vanilla's). Text is literal, like everywhere: a text_component or styled( ) gives colors.
+arg: player / players | player · list of player | Who sees it. Exactly one of the two.
+arg: title? | text · text_component | The big line.
+arg: subtitle? | text · text_component | The smaller line under it; shows when a title comes with it (or after it).
+arg: fade_in? | number | Ticks it takes to appear. Giving any of the three times sends all three; a missing one is vanilla's default: fade_in 10, stay 70, fade_out 20. The game keeps the times for later titles until a reset.
+arg: stay? | number | Ticks it stays.
+arg: fade_out? | number | Ticks it takes to go.
+arg: clear? | boolean | true: takes the title away now (first, before anything else given).
+arg: reset? | boolean | true: takes it away and sets the times back to vanilla's.
+returns: nothing
+try: /lullaby run title{ player = me, title = styled("<gold>Round 1"), subtitle = "Fight!", fade_in = 5, stay = 40, fade_out = 10 }
+example: title{
+      players = online_players(),
+      subtitle = "the arena opens",
+      title = text_component{ text = "3", color = "red", bold = true },
+      fade_in = 0,
+      stay = 20,
+      fade_out = 5,
+  }
+expert: Packet | Set Titles Animation, Set Subtitle Text, Set Title Text, Clear Titles (play, clientbound), in one bundle
+expert: Thread | main thread, like every script
+expert: Cost | 5–20 µs plus 1–3 µs per player (guess, not measured)
+expert: Under the hood | vanilla's title packets in the order /title sends them: clear or reset, times, subtitle, title
+expert: Can fail | nothing to do, an unknown field (the error lists the ones it takes), text of the wrong kind, a negative time
+expert: Reload | a title on screen stays until it fades
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.title(a)
+	J.title(I.wire(action_table(a, "title")))
+end
+
+--[[doc
+name: actionbar{ }
+kind: doing
+group: Effects
+words: action bar hotbar text above status small message
+syntax: actionbar{ player = player | players = { player, ... }, text = text | text_component }
+lead: The small text above the hotbar. The game shows it for about 3 seconds and then fades it; vanilla has no setting for that (send it again to keep it up).
+arg: player / players | player · list of player | Who sees it. Exactly one of the two.
+arg: text | text · text_component | What it says (literal; a text_component or styled( ) gives colors).
+returns: nothing
+try: /lullaby run actionbar{ player = me, text = styled("<green>+10 coins") }
+expert: Packet | Set Action Bar Text (play, clientbound)
+expert: Thread | main thread, like every script
+expert: Cost | 3–15 µs plus 1–3 µs per player (guess, not measured)
+expert: Under the hood | vanilla's action bar packet, as /title ... actionbar
+expert: Can fail | text missing or of the wrong kind, an unknown field
+expert: Reload | the text on screen fades as usual
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.actionbar(a)
+	J.actionbar(I.wire(action_table(a, "actionbar")))
+end
+
+--[[doc
+name: kick{ }
+kind: doing
+group: Players
+words: kick disconnect remove throw out
+syntax: kick{ player = player | players = { player, ... }, reason = text | text_component }
+lead: Throws players off the server, as /kick. Without a reason they see vanilla's "Kicked by an operator". Offline players are skipped.
+arg: player / players | player · list of player | Who. Exactly one of the two.
+arg: reason? | text · text_component | What their screen says.
+returns: nothing
+example: kick{
+      player = p,
+      reason = styled("<red>The server restarts in a minute"),
+  }
+expert: Packet | Disconnect (play, clientbound)
+expert: Thread | main thread, like every script
+expert: Cost | 10–50 µs per player (guess, not measured)
+expert: Under the hood | vanilla's connection.disconnect, as /kick (PlayerQuitEvent follows)
+expert: Can fail | reason of the wrong kind, an unknown field
+expert: Reload | nothing to undo
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.kick(a)
+	J.kick(I.wire(action_table(a, "kick")))
+end

@@ -139,7 +139,7 @@ end
 -- (location.block).
 local computed_of, text_form = {}, nil -- metatable -> its computed table; text_form below
 local function value_type(name, fields, methods, computed)
-	computed = computed or {} -- also gets .string below (text_form), so the type's error lists it
+	computed = computed or {}
 	local index_of = {}
 	for i = 1, #fields do index_of[fields[i]] = i end
 	local has -- "x, y, z, :length(), ..." for the error on a name it doesn't have; made on first need
@@ -185,8 +185,8 @@ end
 
 I.value_type = value_type -- entities.lua makes damage with it
 
--- v.string: the text form the type's maker reads back (vec3(v.string) == v). Only types that have one get it.
-text_form = function(meta, f) computed_of[meta].string = f end
+-- tostring(v): the text form the type's maker reads back (vec3(tostring(v)) == v). Only types that have one.
+text_form = function(meta, f) I.text_forms[meta] = f end
 
 local function is(meta, value)
 	return type(value) == "table" and I.debug_getmetatable(value) == meta
@@ -202,7 +202,11 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 
 local block_methods, section_methods, chunk_methods = {}, {}, {}
-local BLOCK = value_type("block_pos", { "x", "y", "z" }, block_methods)
+-- p.center: the middle of the block; p.corner: its lowest corner (both vec3, worked out on read)
+local BLOCK = value_type("block_pos", { "x", "y", "z" }, block_methods, {
+	center = function(v) return I.new_vec3(v[1] + 0.5, v[2] + 0.5, v[3] + 0.5) end,
+	corner = function(v) return I.new_vec3(v[1], v[2], v[3]) end,
+})
 local SECTION = value_type("section_pos", { "x", "y", "z" }, section_methods)
 local CHUNK = value_type("chunk_pos", { "x", "z" }, chunk_methods)
 I.BLOCK_POS_META = BLOCK
@@ -230,10 +234,11 @@ syntax: block_pos( x, y, z ) → block_pos
 lead: A block position: whole numbers (vanilla BlockPos). Also takes a value of its own type (returned as is), a table { 1, 2, 3 } or { x = , y = , z = }, or command text like "1 64 -3".
 arg: x, y, z | number | Whole numbers.
 returns: block_pos
-field: string | text | The text form "1 64 -3": block_pos(p.string) makes it again, and commands take it.
 field: x | number | East (+) or west (−).
 field: y | number | Up (+) or down (−).
 field: z | number | South (+) or north (−).
+field: center | vec3 | The middle of the block (x + 0.5, y + 0.5, z + 0.5).
+field: corner | vec3 | The block's lowest corner (x, y, z as decimals), the same as p:vec3().
 method: a + b | block_pos | Adds two block_pos.
 method: a - b | block_pos | Subtracts one block_pos from another.
 method: a == b | boolean | Same numbers.
@@ -266,7 +271,6 @@ syntax: section_pos( x, y, z ) → section_pos
 lead: A 16×16×16 cube of blocks: whole numbers (vanilla SectionPos). Also takes a value of its own type (returned as is), a table { 1, 2, 3 } or { x = , y = , z = }, or command text like "1 4 -3".
 arg: x, y, z | number | Whole numbers.
 returns: section_pos
-field: string | text | The text form "0 4 -1": section_pos(s.string) makes it again.
 field: x | number | In sections (16 blocks each).
 field: y | number | In sections.
 field: z | number | In sections.
@@ -297,7 +301,6 @@ syntax: chunk_pos( x, z ) → chunk_pos
 lead: A 16×16 column of blocks: whole numbers (vanilla ChunkPos). Also takes a value of its own type (returned as is), a table { 1, 2 } or { x = , z = }, or command text like "1 -3".
 arg: x, z | number | Whole numbers.
 returns: chunk_pos
-field: string | text | The text form "0 -1": chunk_pos(c.string) makes it again.
 field: x | number | In chunks (16 blocks each).
 field: z | number | In chunks.
 method: a == b | boolean | Same numbers.
@@ -431,7 +434,6 @@ syntax: vec3( x, y, z ) → vec3
 lead: An exact position or direction: decimals (vanilla Vec3). Also takes a value of its own type (returned as is), a table { 1, 2, 3 } or { x = , y = , z = }, or command text like "1.5 64 -3".
 arg: x, y, z | number | Decimals.
 returns: vec3
-field: string | text | The text form "1.5 64 -3" (exact numbers): vec3(v.string) makes it again, and commands take it.
 field: x | number | East (+) or west (−).
 field: y | number | Up (+) or down (−).
 field: z | number | South (+) or north (−).
@@ -591,7 +593,6 @@ lead: A direction as yaw and pitch, in degrees. Also takes a value of its own ty
 arg: yaw | number | Degrees around the vertical axis.
 arg: pitch | number | Degrees up or down.
 returns: yaw_pitch
-field: string | text | The text form "90 0": yaw_pitch(r.string) makes it again.
 field: yaw | number | Degrees around the vertical axis: 0 south, 90 west, 180 north, −90 east.
 field: pitch | number | Degrees up (−) or down (+); −90 straight up, 90 straight down.
 method: a == b | boolean | Same numbers.
@@ -648,7 +649,6 @@ syntax: quaternion( x, y, z, w ) → quaternion   quaternion.from_yaw_pitch( yaw
 lead: A rotation in 3D. Also takes a value of its own type (returned as is), a table { x, y, z, w } or { x = , y = , z = , w = }, text like "0 0 0 1", or vanilla's axis-angle form { axis = vec3, angle = degrees }.
 arg: x, y, z, w | number | The four parts.
 returns: quaternion
-field: string | text | The text form "0 0 0 1": quaternion(q.string) makes it again.
 field: x | number | The parts, as vanilla and JOML keep them.
 field: y | number |
 field: z | number |
@@ -896,11 +896,10 @@ kind: reading
 group: Values
 words: dimension position
 syntax: global_pos( dimension, pos ) → global_pos
-lead: A block position in a dimension (vanilla GlobalPos). Also takes { dimension = , pos = } or text like "1 64 -3 minecraft:overworld" (g.string).
+lead: A block position in a dimension (vanilla GlobalPos). Also takes { dimension = , pos = } or text like "1 64 -3 minecraft:overworld" (tostring(g)).
 arg: dimension | text | An id like "overworld".
 arg: pos | block_pos | The position.
 returns: global_pos
-field: string | text | The text form "1 64 -3 minecraft:overworld": global_pos(g.string) makes it again.
 field: dimension | text | The full id, like "minecraft:overworld".
 field: pos | block_pos | The position.
 method: a == b | boolean | Same dimension and position.
@@ -916,7 +915,7 @@ function lib.global_pos(...)
 	local first, second = ...
 	local n = select("#", ...)
 	if is(GP, first) and n == 1 then return first end
-	if type(first) == "string" and n == 1 then -- g.string's form: "x y z minecraft:overworld"
+	if type(first) == "string" and n == 1 then -- tostring(g)'s form: "x y z minecraft:overworld"
 		local numbers, id = first:match("^%s*(.-)%s+(%S+)%s*$")
 		-- FORMAT: global_pos text without a dimension
 		if not numbers then error("global_pos: text needs \"x y z dimension\", got \"" .. first .. "\"", 0) end
@@ -937,7 +936,7 @@ function lib.global_pos(...)
 	return setmetatable({ id, second }, GP)
 end
 GP.__tostring = function(g) return tostring(g[2]) .. " in " .. g[1] end -- FORMAT
--- FORMAT: g.string, "x y z minecraft:overworld" (global_pos( ) reads it back)
+-- FORMAT: tostring(g), "x y z minecraft:overworld" (global_pos( ) reads it back)
 text_form(GP, function(g) return tostring(g[2]) .. " " .. g[1] end)
 
 local ZERO_ROT = new_yp(0, 0)
@@ -949,12 +948,11 @@ kind: reading
 group: Values
 words: where place spot
 syntax: location( world, pos, rot ) → location
-lead: A world, an exact position and a direction (yaw_pitch optional: 0, 0). Also takes { world = , pos = , rot = }, or text like "0.5 64 0.5 90 0 minecraft:overworld" (l.string; "0.5 64 0.5 overworld" without a direction).
+lead: A world, an exact position and a direction (yaw_pitch optional: 0, 0). Also takes { world = , pos = , rot = }, or text like "0.5 64 0.5 90 0 minecraft:overworld" (tostring(l); "0.5 64 0.5 overworld" without a direction).
 arg: world | world | The world.
 arg: pos | vec3 | The exact position.
 arg: rot? | yaw_pitch | The direction. Optional: 0, 0.
 returns: location
-field: string | text | The text form "x y z yaw pitch world": "0.5 64 0.5 90 0 minecraft:overworld" (exact numbers). location(l.string) makes it again (the world must be loaded).
 field: world | world | The world.
 field: pos | vec3 | The exact position.
 field: rot | yaw_pitch | The direction.
@@ -977,7 +975,7 @@ function lib.location(...)
 	local world, pos, rot = ...
 	local n = select("#", ...)
 	if is(LOC, world) and n == 1 then return world end
-	if type(world) == "string" and n == 1 then -- l.string's form: "x y z yaw pitch minecraft:world" (rot optional)
+	if type(world) == "string" and n == 1 then -- tostring(l)'s form: "x y z yaw pitch minecraft:world" (rot optional)
 		local numbers, id = world:match("^%s*(.-)%s+(%S+)%s*$")
 		local count = 0
 		for _ in (numbers or ""):gmatch("%S+") do count = count + 1 end
@@ -1009,7 +1007,7 @@ function lib.location(...)
 	return I.new_location(world, pos, rot)
 end
 LOC.__tostring = function(l) return tostring(l[2]) .. " in " .. tostring(l[1]) end -- FORMAT
--- FORMAT: l.string, "x y z yaw pitch minecraft:world" (location( ) reads it back)
+-- FORMAT: tostring(l), "x y z yaw pitch minecraft:world" (location( ) reads it back)
 text_form(LOC, function(l) return tostring(l[2]) .. " " .. tostring(l[3]) .. " " .. tostring(l[1]) end)
 
 -- l.block: the block object the position is in; nil while its chunk (or its world) isn't loaded. Never loads one.
@@ -1031,4 +1029,396 @@ end
 function loc_methods.random_offset(l, v)
 	need(LOC, l, "location:random_offset", "a location (use : not .)"); need(VEC, v, "location:random_offset", "a vec3")
 	return setmetatable({ l[1], vec_methods.random_offset(l[2], v[1], v[2], v[3]), l[3] }, LOC)
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- color (jft 2026-11-29): red, green, blue and alpha, each 0 to 255. Every color has an alpha (ff when none is
+-- given); where Minecraft has no alpha (a glowing outline) it is ignored. On the wire a color is its own kind
+-- (Codecs.java): Java reads it as its ARGB number, so it works wherever a color number works.
+-- ---------------------------------------------------------------------------------------------------------------
+
+local color_methods = {}
+local COLOR = value_type("color", { "r", "g", "b", "a" }, color_methods, {
+	argb = function(c) return c[4] * 16777216 + c[1] * 65536 + c[2] * 256 + c[3] end,
+})
+local function new_color(r, g, b, a) return setmetatable({ r, g, b, a }, COLOR) end
+I.new_color = function(argb) -- from Java: one ARGB number
+	return new_color(floor(argb / 65536) % 256, floor(argb / 256) % 256, argb % 256, floor(argb / 16777216) % 256)
+end
+-- FORMAT: tostring(c), "#rrggbbaa" (color( ) reads it back)
+COLOR.__tostring = function(c) return string.format("#%02x%02x%02x%02x", c[1], c[2], c[3], c[4]) end
+text_form(COLOR, COLOR.__tostring)
+
+-- Vanilla's named colors (red, gold, dark_aqua, ...), owned by Java (ChatFormatting), read once.
+local COLOR_NAMES = {}
+for name, rgb in string.gmatch(J.color_names(), "([%w_]+)=(%d+)") do
+	rgb = tonumber(rgb)
+	COLOR_NAMES[name] = { floor(rgb / 65536) % 256, floor(rgb / 256) % 256, rgb % 256 }
+end
+
+local COLOR_TAKES = I.takes(0, "r", "g", "b", "a")
+
+--[[doc
+name: color( )
+kind: reading
+group: Values
+words: colour rgb rgba hex argb alpha red green blue
+syntax: color( "#ff0000" ) → color
+  color( "red" )
+  color{ r = 255, g = 0, b = 0, a = 255 }
+lead: A color: red, green, blue and alpha (see-through), each 0 to 255. Text takes hex as "#rgb", "#rgba", "#rrggbb" or "#rrggbbaa" (one digit counts twice: "#f00" is "#ff0000"), or one of vanilla's color names ("red", "gold", "dark_aqua", ...: the ones /tellraw knows). Every color has an alpha; without one it is ff (not see-through). Where Minecraft has no alpha (a glowing outline) it is ignored. A color works wherever Lullaby takes a color number (display_data's glow_color and background), and display_data gives colors back.
+arg: text / table | text · table | Hex or a color name, or { r = , g = , b = , a = } (whole numbers 0 to 255; a is optional, 255).
+returns: color
+field: r | number | Red, 0 to 255.
+field: g | number | Green, 0 to 255.
+field: b | number | Blue, 0 to 255.
+field: a | number | Alpha, 0 (fully see-through) to 255 (solid).
+field: argb | number | All four as one number, alpha first: 0xFFFF0000 is solid red (the form Minecraft keeps colors in).
+method: a == b | boolean | Same four numbers.
+method: :with_alpha(a) | color | The same color with another alpha, 0 to 255.
+example: modify_entity{
+      entity = sign,
+      glowing = true,
+      display_data = {
+          glow_color = color("gold"),
+          text = { background = color("#0008") },
+      },
+  }
+try: /lullaby run print(tostring(color("#f80")), color("red").argb)
+expert: Thread | main thread, like every script
+expert: Cost | 0.5–2 µs (plain Lua; guess, not measured)
+expert: Under the hood | a plain Lua table; vanilla's color names come from ChatFormatting once at start
+expert: Can fail | text that is no hex color or name, numbers that aren't whole or outside 0 to 255
+expert: Reload | values are plain Lua: they go with the Lua state on /lullaby reload
+expert: Time limit | not checked: plain Lua, no call into the game
+status: unconfirmed
+]]
+function lib.color(x)
+	if is(COLOR, x) then return x end
+	if type(x) == "string" then
+		local named = COLOR_NAMES[x]
+		if named then return new_color(named[1], named[2], named[3], 255) end
+		local hex = x:match("^#(%x+)$")
+		if hex and (#hex == 3 or #hex == 4) then
+			local d = {}
+			for i = 1, #hex do d[i] = tonumber(hex:sub(i, i), 16) * 17 end
+			return new_color(d[1], d[2], d[3], d[4] or 255)
+		end
+		if hex and (#hex == 6 or #hex == 8) then
+			local d = {}
+			for i = 1, #hex / 2 do d[i] = tonumber(hex:sub(i * 2 - 1, i * 2), 16) end
+			return new_color(d[1], d[2], d[3], d[4] or 255)
+		end
+		-- FORMAT: text that is no color
+		error("color: \"" .. x .. "\" is no color: give hex like \"#f00\", \"#ff0000\" or \"#ff000080\", or a name like \"red\"", 2)
+	end
+	if type(x) == "table" and I.debug_getmetatable(x) == nil then
+		I.only(x, "color{}", COLOR_TAKES, 2)
+		local c = {}
+		for i, k in ipairs({ "r", "g", "b", "a" }) do
+			local v = x[k]
+			if v == nil and k == "a" then v = 255 end
+			-- FORMAT: a color part that isn't a whole number from 0 to 255
+			if type(v) ~= "number" or v ~= floor(v) or v < 0 or v > 255 then
+				error("color{}: " .. k .. " must be a whole number from 0 to 255, got " .. (type(v) == "number" and number_text(v) or I.type_name(v)), 2)
+			end
+			c[i] = v
+		end
+		return new_color(c[1], c[2], c[3], c[4])
+	end
+	error("color: needs hex text, a color name or { r = , g = , b = }, got " .. I.type_name(x), 2)
+end
+function color_methods.with_alpha(c, a)
+	need(COLOR, c, "color:with_alpha", "a color (use : not .)")
+	if type(a) ~= "number" or a ~= floor(a) or a < 0 or a > 255 then
+		error("color:with_alpha: alpha must be a whole number from 0 to 255, got " .. (type(a) == "number" and number_text(a) or I.type_name(a)), 2)
+	end
+	return new_color(c[1], c[2], c[3], a)
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- The game's lists (jft 2026-11-29): every id of one of the game's own registries, read from the running server, so
+-- nothing is picked by hand. Each list is made the first time it is asked for and kept; every call gives a new copy
+-- of it (a script may change its copy).
+-- ---------------------------------------------------------------------------------------------------------------
+
+local registry_lists = {}
+local function registry_list(registry)
+	local kept = registry_lists[registry]
+	if not kept then
+		kept = {}
+		for id in string.gmatch(J.registry_ids(registry) or "", "[^\n]+") do kept[#kept + 1] = id end
+		registry_lists[registry] = kept
+	end
+	local copy = {}
+	for i = 1, #kept do copy[i] = kept[i] end
+	return copy
+end
+
+--[[doc
+name: all_sounds( )
+kind: reading
+group: Values
+words: sound sounds noise audio list all every registry
+syntax: all_sounds( ) → list of text
+lead: Every sound id the game knows ("minecraft:entity.cat.ambient", ...), as sound{ } takes them. Full ids, sorted. A new list each call, made from the game's own registry "sound_event".
+returns: list of text
+try: /lullaby run print(#all_sounds(), all_sounds()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "sound_event" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_sounds() return registry_list("sound_event") end
+
+--[[doc
+name: all_blocks( )
+kind: reading
+group: Values
+words: block blocks list ids all every registry
+syntax: all_blocks( ) → list of text
+lead: Every block id ("minecraft:stone", ...), Lullaby's register_block{ } blocks too. Full ids, sorted. A new list each call, made from the game's own registry "block".
+returns: list of text
+try: /lullaby run print(#all_blocks(), all_blocks()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "block" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_blocks() return registry_list("block") end
+
+--[[doc
+name: all_items( )
+kind: reading
+group: Values
+words: item items list ids all every registry
+syntax: all_items( ) → list of text
+lead: Every item id ("minecraft:diamond_sword", ...). Full ids, sorted. A new list each call, made from the game's own registry "item".
+returns: list of text
+try: /lullaby run print(#all_items(), all_items()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "item" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_items() return registry_list("item") end
+
+--[[doc
+name: all_entity_types( )
+kind: reading
+group: Values
+words: entity entities mob mobs types list all every registry
+syntax: all_entity_types( ) → list of text
+lead: Every entity id ("minecraft:zombie", ...), as summon{ } takes them (a few, like minecraft:player, can't be made). Full ids, sorted. A new list each call, made from the game's own registry "entity_type".
+returns: list of text
+try: /lullaby run print(#all_entity_types(), all_entity_types()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "entity_type" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_entity_types() return registry_list("entity_type") end
+
+--[[doc
+name: all_biomes( )
+kind: reading
+group: Values
+words: biome biomes list all every registry
+syntax: all_biomes( ) → list of text
+lead: Every biome id ("minecraft:plains", ...), data packs' too. Full ids, sorted. A new list each call, made from the game's own registry "worldgen/biome".
+returns: list of text
+try: /lullaby run print(#all_biomes(), all_biomes()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "worldgen/biome" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_biomes() return registry_list("worldgen/biome") end
+
+--[[doc
+name: all_effects( )
+kind: reading
+group: Values
+words: effect effects potion potions list all every registry
+syntax: all_effects( ) → list of text
+lead: Every potion effect id ("minecraft:speed", ...), as add_effect{ } takes them. Full ids, sorted. A new list each call, made from the game's own registry "mob_effect".
+returns: list of text
+try: /lullaby run print(#all_effects(), all_effects()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "mob_effect" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_effects() return registry_list("mob_effect") end
+
+--[[doc
+name: all_enchantments( )
+kind: reading
+group: Values
+words: enchantment enchantments enchant list all every registry
+syntax: all_enchantments( ) → list of text
+lead: Every enchantment id ("minecraft:sharpness", ...), data packs' too. Full ids, sorted. A new list each call, made from the game's own registry "enchantment".
+returns: list of text
+try: /lullaby run print(#all_enchantments(), all_enchantments()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "enchantment" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_enchantments() return registry_list("enchantment") end
+
+--[[doc
+name: all_attributes( )
+kind: reading
+group: Values
+words: attribute attributes list all every registry
+syntax: all_attributes( ) → list of text
+lead: Every attribute id ("minecraft:movement_speed", ...), as modify_attribute{ } takes them. Full ids, sorted. A new list each call, made from the game's own registry "attribute".
+returns: list of text
+try: /lullaby run print(#all_attributes(), all_attributes()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "attribute" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_attributes() return registry_list("attribute") end
+
+--[[doc
+name: all_particles( )
+kind: reading
+group: Values
+words: particle particles list all every registry
+syntax: all_particles( ) → list of text
+lead: Every particle id ("minecraft:flame", ...), as particle{ } takes them. Full ids, sorted. A new list each call, made from the game's own registry "particle_type".
+returns: list of text
+try: /lullaby run print(#all_particles(), all_particles()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "particle_type" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_particles() return registry_list("particle_type") end
+
+--[[doc
+name: all_damage_types( )
+kind: reading
+group: Values
+words: damage types list hurt all every registry
+syntax: all_damage_types( ) → list of text
+lead: Every damage type id ("minecraft:fall", ...), as damage.type reads them; data packs' too. Full ids, sorted. A new list each call, made from the game's own registry "damage_type".
+returns: list of text
+try: /lullaby run print(#all_damage_types(), all_damage_types()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "damage_type" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_damage_types() return registry_list("damage_type") end
+
+--[[doc
+name: all_gamerules( )
+kind: reading
+group: Values
+words: gamerule gamerules rules list all every registry
+syntax: all_gamerules( ) → list of text
+lead: Every gamerule id ("minecraft:keep_inventory", ...), as modify_world{ } and register_world{ } take them (without minecraft: too). Full ids, sorted. A new list each call, made from the game's own registry "game_rule".
+returns: list of text
+try: /lullaby run print(#all_gamerules(), all_gamerules()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call 0.1–5 ms (one call into the game), then a copy of the kept list: about 1 µs per entry (guess, not measured)
+expert: Under the hood | the server's registry "game_rule" (registryAccess, so data packs' entries are in it), its ids sorted
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_gamerules() return registry_list("game_rule") end
+
+local sound_files -- all_precise_sounds( ), kept
+
+--[[doc
+name: all_precise_sounds( )
+kind: reading
+group: Values
+words: sound sounds file files precise exact ogg list all every
+syntax: all_precise_sounds( ) → list of text
+lead: Every sound file the game can play, by the name precise_sound{ } takes ("mob/skeleton/hurt1", ...), sorted. A new list each call.
+returns: list of text
+try: /lullaby run print(#all_precise_sounds(), all_precise_sounds()[1])
+expert: Thread | main thread, like every script
+expert: Cost | the first call works out every sound's seeds: under a second once per server run (shared with precise_sound{ }), then a copy of the kept list (guess, not measured)
+expert: Under the hood | vanilla's sounds.json (packed into the jar at build) and the game's own file pick (nms/SoundSeeds.java)
+expert: Can fail | never
+expert: Reload | the list is made again after a reload (the seeds stay worked out)
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_precise_sounds()
+	if not sound_files then
+		sound_files = {}
+		for file in string.gmatch(J.sound_files(), "[^\n]+") do sound_files[#sound_files + 1] = file end
+	end
+	local copy = {}
+	for i = 1, #sound_files do copy[i] = sound_files[i] end
+	return copy
+end
+
+local all_states -- all_blockstates( ), kept
+
+--[[doc
+name: all_blockstates( )
+kind: reading
+group: Values
+words: block state states blockstate blockstates every all list properties
+syntax: all_blockstates( ) → list of block_state
+lead: Every block state of every block, in vanilla's own order (about 30 000). A new list each call; the states themselves are the usual block_state values.
+returns: list of block_state
+try: /lullaby run print(#all_blockstates(), all_blockstates()[2])
+note: Big: about 30 000 entries. The first call makes them all (some milliseconds); later calls copy the kept list.
+expert: Thread | main thread, like every script
+expert: Cost | the first call 5–30 ms, later calls 0.5–2 ms for the copy (guess, not measured)
+expert: Under the hood | vanilla's Block.BLOCK_STATE_REGISTRY, each state by its number
+expert: Can fail | never
+expert: Reload | the kept list is made again after a reload
+expert: Time limit | checked on the first call (it calls into the game); later calls are plain Lua
+status: unconfirmed
+]]
+function lib.all_blockstates()
+	if not all_states then
+		all_states = {}
+		for id in string.gmatch(J.state_ids(), "%d+") do all_states[#all_states + 1] = I.block_state_by_id(tonumber(id)) end
+	end
+	local copy = {}
+	for i = 1, #all_states do copy[i] = all_states[i] end
+	return copy
 end

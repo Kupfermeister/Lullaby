@@ -29,6 +29,22 @@ final class EntityFunctions {
         });
         add(lua, "entity_get", L -> ToLua.object(L, Entities.read(slots.get(slot(L, 1)), (int) L.toInteger(2)), slots::add));
         add(lua, "entity_find", L -> ToLua.object(L, Entities.find(string(L, 1)), slots::add));
+        add(lua, "effect_add", L -> {
+            L.push(io.github.kupfermeister.lullaby.nms.EntityActions.addEffect(Wire.read(L.toBuffer(1)), slots::get));
+            return 1;
+        });
+        add(lua, "effect_clear", L -> {
+            L.push(io.github.kupfermeister.lullaby.nms.EntityActions.clearEffect(Wire.read(L.toBuffer(1)), slots::get));
+            return 1;
+        });
+        add(lua, "attribute_modify", L -> {
+            L.push(io.github.kupfermeister.lullaby.nms.EntityActions.modifyAttribute(Wire.read(L.toBuffer(1)), slots::get));
+            return 1;
+        });
+        add(lua, "client_modify", L -> {
+            L.push(io.github.kupfermeister.lullaby.nms.EntityActions.clientsideModify(Wire.read(L.toBuffer(1)), slots::get));
+            return 1;
+        });
         add(lua, "entity_modify", L -> {
             L.push(Entities.modify(Wire.read(L.toBuffer(1)), slots::get));
             return 1;

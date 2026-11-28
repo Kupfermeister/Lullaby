@@ -427,3 +427,54 @@ function lib.delete_world(a)
 	I.only(a, "delete_world{}", DELETE_TAKES, 2)
 	J.world_delete(name_of(a.id, "delete_world{}", "id"), place(a.move_to, "delete_world{}"))
 end
+
+local MODIFY_WORLD_TAKES = I.takes(0, "world", "difficulty", "spawn", "gamerules")
+--[[doc
+name: modify_world{ }
+kind: doing
+group: Worlds
+words: change world difficulty spawn gamerule gamerules setworldspawn
+sets: world
+syntax: modify_world{ world = world | text, difficulty = text, spawn = location, gamerules = { ... } } → boolean
+lead: Changes a loaded world: the same names as the fields you read (world.difficulty, world.spawn, world.gamerules). Every value is checked before anything changes. Gives false if the world isn't loaded.
+arg: world | world · text | The world, or its name.
+arg: difficulty? | text | "peaceful", "easy", "normal" or "hard", for this world only (Paper keeps one per world).
+arg: spawn? | location | The world spawn, as /setworldspawn: the block the position is in, with the location's yaw and pitch.
+arg: gamerules? | table | Gamerules to change, by id: { keep_inventory = true, random_tick_speed = 0 }. Others stay. A world with a register_world{ } gets that one's gamerules again when it loads.
+returns: boolean
+try: /lullaby run modify_world{ world = me.world, gamerules = { do_daylight_cycle = false } } print(me.world.gamerules.do_daylight_cycle)
+example:
+  modify_world{
+      world = "arena",
+      difficulty = "hard",
+      gamerules = {
+          keep_inventory = true,
+          spawn_mobs = false,
+      },
+  }
+expert: Thread | main thread, like every script
+expert: Cost | 1–20 µs (guess, not measured)
+expert: Under the hood | Paper's World.setDifficulty (vanilla has one difficulty for every world), vanilla's ServerLevel.setRespawnData and GameRules.set (the same as /gamerule, which tells the players' games)
+expert: Can fail | an unknown field (the error lists the ones it takes), nothing to change, a bad name, an unknown gamerule (with close names), a value of the wrong kind
+expert: Reload | changes stay (saved with the world)
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.modify_world(a)
+	needs_table(a, "modify_world{}", "modify_world{ world = arena, difficulty = \"hard\" }")
+	I.only(a, "modify_world{}", MODIFY_WORLD_TAKES, 2)
+	local w = a.world
+	if type(w) == "string" then w = lib.world(w) end
+	-- FORMAT: modify_world{} world that is not a loaded world
+	if kind_of[w] ~= "world" then
+		error("modify_world{}: world must be a loaded world or its name, got " .. (type(a.world) == "string"
+			and "\"" .. a.world .. "\" (not loaded)" or I.type_name(a.world)), 2)
+	end
+	local t = { world = slot_of[w], difficulty = a.difficulty, gamerules = a.gamerules }
+	if a.spawn ~= nil then
+		-- FORMAT: modify_world{} spawn of the wrong kind
+		if I.type_name(a.spawn) ~= "location" then error("modify_world{}: spawn must be a location, got " .. I.type_name(a.spawn), 2) end
+		t.spawn = { place(a.spawn, "modify_world{}") }
+	end
+	return J.world_modify(I.wire(t))
+end

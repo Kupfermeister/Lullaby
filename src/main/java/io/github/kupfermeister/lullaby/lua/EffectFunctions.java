@@ -45,6 +45,18 @@ final class EffectFunctions {
             L.push((double) SoundSeeds.seed(string(L, 1), string(L, 2))); // below 2^48: exact as a Lua number
             return 1;
         });
+        add(lua, "title", L -> {
+            Packets.title(Wire.read(L.toBuffer(1)), slotLookup);
+            return 0;
+        });
+        add(lua, "actionbar", L -> {
+            Packets.actionbar(Wire.read(L.toBuffer(1)), slotLookup);
+            return 0;
+        });
+        add(lua, "kick", L -> {
+            Packets.kick(Wire.read(L.toBuffer(1)), slotLookup);
+            return 0;
+        });
         add(lua, "stop_sound", L -> {
             Packets.stopSound(Wire.read(L.toBuffer(1)), slotLookup);
             return 0;

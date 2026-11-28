@@ -393,14 +393,16 @@ local WORLD_META = I.object_meta.world
 -- The world's fields (doc: world( ) in blocks.lua). id, name and loaded work for unloaded worlds too (worlds( )).
 WORLD_META.__index = function(w, key)
 	if key == "data" then return world_data(w, 2) end
-	if key == "id" or key == "string" then return tostring(w) end -- .string: world( ) reads it back
+	if key == "id" then return tostring(w) end
 	if key == "name" then
 		local id = tostring(w)
 		return id:sub(1, 10) == "minecraft:" and id:sub(11) or id
 	end
 	if key == "loaded" then return J.world_id(tostring(w)) ~= nil end
 	if key == "marks" or key == "template" then return I.world_rule_field(w, key) end -- worlds.lua
-	I.no_field("world", key, "id, name, loaded, data, marks, template, string", 2)
+	local n = I.JAVA_FIELDS.world.numbers[key]
+	if n then return I.from_java(J.world_get(slot_of[w], n)) end
+	I.no_field("world", key, "id, name, loaded, data, marks, template, " .. I.JAVA_FIELDS.world.has, 2)
 end
 WORLD_META.__newindex = function(w, key, value)
 	-- FORMAT: changing a world field other than data
@@ -678,6 +680,12 @@ group: Scripts
 words: save saved data store persist keep flag variable reload restart
 syntax: server.data.coins = 10
 lead: The server itself. server.data is a table that stays: it is saved with the world (autosave, /save-all, server stop) and before /lullaby reload, and comes back after a reload or restart. Every script file sees the same server.data. Use it like any table: server.data.round = (server.data.round or 0) + 1. While the server runs it is a plain Lua table, so it costs nothing extra. Worlds, chunks, entities and players have their own: world.data (see world( )), context.data (see chunk( )), entity.data (see entity( )) and player.data (see player( )).
+field: tps | number | Ticks per second now (20 when the server keeps up; lower when ticks take too long), from the average tick time.
+field: mspt | number | Milliseconds an average tick takes now (under 50 keeps 20 TPS).
+field: max_players | number | How many players may be online (server.properties).
+field: motd | text | The server list's message (server.properties).
+field: minecraft_version | text | The Minecraft version, like "26.3".
+field: ticks | number | Ticks since the server started.
 field: data | table | Saved data. Can be text, numbers, true/false, tables (lists, or text keys), players, worlds, positions and the other small values, location, item_stack, block_state and text_component. Other things (functions, entities, tasks, events, tables with their own metatable, nan and inf, tables more than 98 deep) are left out when saving, with a red error naming the place. Keys can't be empty text, and keys starting with "lullaby:" are kept for Lullaby. server.data = { } starts over.
 set: data | server.data = { } (a new table)
 note: The file is plugins/lullaby/data/server.snbt, readable text in vanilla's SNBT (what /data get shows). You may edit it: a change by hand wins, so Lullaby doesn't save over it and loads it at the next /lullaby reload (changes scripts made since the last save are then dropped, the console says so). /lullaby data server [path] shows the data, with tab completion of the keys. A table used in two places is saved twice and loads as two tables.
@@ -696,7 +704,9 @@ status: unconfirmed
 local SERVER_META = {
 	__index = function(_, key)
 		if key == "data" then return data end
-		I.no_field("server", key, "data", 2)
+		local n = I.JAVA_FIELDS.server.numbers[key]
+		if n then return I.from_java(J.server_get(n)) end
+		I.no_field("server", key, "data, " .. I.JAVA_FIELDS.server.has, 2)
 	end,
 	__newindex = function(_, key, value)
 		if key ~= "data" then error("server has no field " .. tostring(key) .. " to change (it has data)", 2) end -- FORMAT

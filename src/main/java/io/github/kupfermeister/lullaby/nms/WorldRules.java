@@ -236,8 +236,8 @@ public final class WorldRules {
         return out;
     }
 
-    /** gamerules = { keep_inventory = true, ... }: ids from the game's own gamerule registry. */
-    private static Map<GameRule<?>, Object> gamerules(Fields a) {
+    /** gamerules = { keep_inventory = true, ... }: ids from the game's own gamerule registry (also modify_world{ }). */
+    static Map<GameRule<?>, Object> gamerules(Fields a) {
         Fields g = a.table("gamerules");
         Map<GameRule<?>, Object> out = new LinkedHashMap<>();
         if (g == null) return out;
@@ -251,7 +251,7 @@ public final class WorldRules {
                 for (Identifier known : BuiltInRegistries.GAME_RULE.keySet()) names.add(Worlds.shortId(known.toString()));
                 List<String> close = Fields.closeNames(name, names);
                 // FORMAT: unknown gamerule, with close names
-                throw new IllegalArgumentException("register_world{}: gamerules: unknown gamerule \"" + name + "\""
+                throw new IllegalArgumentException(a.what() + ": gamerules: unknown gamerule \"" + name + "\""
                         + (close.isEmpty() ? "" : " (did you mean " + String.join(", ", close) + "?)"));
             }
             Object v = e.getValue();

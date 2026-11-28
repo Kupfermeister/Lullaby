@@ -15,11 +15,11 @@
 --                    writes them ("minecraft:custom_name"); a removed default is "!minecraft:food" = {}. Short keys
 --                    work too (it.components.custom_name, it.components["!food"] = {}): a lookup only, nothing is
 --                    added. Strings are literal text, as vanilla (no markup anywhere in Lullaby).
---   it.string        vanilla's item text with the changed components, then the count unless 1 (as /give takes it)
+--   tostring(it)        vanilla's item text with the changed components, then the count unless 1 (as /give takes it)
 --   a == b           vanilla's ItemStack.matches (same item, count and components)
 --   text_component(x)  text (literal), codec table, list of parts, { raw = /tellraw text } or text_component -> a
 --                    PLAIN changeable table in vanilla's codec shape (c.text, c.color, c.extra, ...; strings
---                    literal). c.string gives vanilla's JSON text (raw = reads it back); == compares that. A
+--                    literal). tostring(c) gives vanilla's JSON text (raw = reads it back); == compares that. A
 --                    show_item hover holds item = <item_stack>.
 --   from_json(text, "item_stack")  datapack JSON with vanilla's own meaning.
 --   pairs, next      Lullaby's own: on a lazy value they load every part first; on other tables plain Lua.
@@ -178,11 +178,7 @@ I.new_item = new_item
 ITEM.__index = function(it, key)
 	local load = PARTS[key]
 	if not load then
-		if key == "string" then -- /give's form: item text, then the count unless 1 (item_stack( ) reads both)
-			local count = it.count
-			return ITEM.__tostring(it) .. (count ~= 1 and " " .. I.number_text(count) or "")
-		end
-		I.no_field("item_stack", key, "id, count, components, string", 2)
+		I.no_field("item_stack", key, "id, count, components", 2)
 	end
 	local parts = loaded[it]
 	if parts[key] then return nil end -- set to nil by the script
@@ -250,6 +246,11 @@ local function with_slot(it, f, other)
 end
 
 ITEM.__tostring = function(it) return with_slot(it, J.item_text) end
+-- tostring(it): /give's form, the item text and then the count unless 1 (item_stack( ) reads both)
+I.text_forms[ITEM] = function(it)
+	local count = it.count
+	return ITEM.__tostring(it) .. (count ~= 1 and " " .. I.number_text(count) or "")
+end
 
 ITEM.__eq = function(a, b)
 	if meta_of(a) ~= ITEM or meta_of(b) ~= ITEM then return false end
@@ -273,7 +274,6 @@ set: count | it.count = 5 (your copy)
 field: components | table | EXACTLY vanilla's patch: only the changes against the item type's defaults, keys as vanilla writes them ("minecraft:custom_name"); a removed default is ["!minecraft:food"] = { }. Short keys work too (it.components.custom_name). Can be changed, in place or as a whole table.
 set: components | it.components = { ... } or it.components.custom_name = ... (your copy)
 method: a == b | boolean | Vanilla's ItemStack.matches: same item, count and components.
-field: string | text | The item as text, as /give takes it: vanilla's item text with the changed components, then the count if it isn't 1: "diamond_sword[damage=5]", "stone 12". item_stack(it.string) makes it again.
 expert: Thread | main thread, like every script
 expert: Cost | 10–100 µs to make one; it.id 1–5 µs; it.components first touch 10–100 µs (guess, not measured)
 expert: Under the hood | vanilla's item parser and ItemStack codec; a Java copy in a slot, parts load on first touch
@@ -285,7 +285,7 @@ status: unconfirmed
 function lib.item_stack(x)
 	local t = type(x)
 	if t == "string" then
-		-- "diamond 5": a count after the item text, as /give takes it (it.string writes it so when not 1). Item text
+		-- "diamond 5": a count after the item text, as /give takes it (tostring(it) writes it so when not 1). Item text
 		-- never ends in a space and a number of its own: an id has no spaces and components end with "]".
 		local text, count = x:match("^(.-)%s+(%d+)$")
 		local it = new_item(J.item_parse(text or x))
@@ -306,13 +306,12 @@ end
 -- ---------------------------------------------------------------------------------------------------------------
 
 -- A text_component is a plain Lua table in vanilla's codec shape ({ text = "Hi", color = "red", extra = { ... } }),
--- free to change; only the top table carries COMPONENT (for type_of, .string and ==). Strings in it are literal text,
+-- free to change; only the top table carries COMPONENT (for type_of, tostring and ==). Strings in it are literal text,
 -- as vanilla reads them. A show_item hover holds item = <item_stack> instead of vanilla's flat id/count/components.
 local function component_text(c) return J.component_text(I.wire(c)) end
 local COMPONENT = {
-	-- c.string: vanilla's JSON text, the form text_component{ raw = } takes back. Any other missing key is nil, as in
-	-- a plain table (c.color of a component without a color).
-	__index = function(c, key) if key == "string" then return component_text(c) end end,
+	-- tostring(c): vanilla's JSON text, the form text_component{ raw = } takes back. A missing key is nil, as in a
+	-- plain table (c.color of a component without a color).
 	__tostring = component_text,
 	__metatable = false,
 }
@@ -359,18 +358,17 @@ kind: reading
 group: Text
 words: text format color bold json chat tellraw raw string component
 syntax: text_component( "Hi" )   text_component{ text = "Hi", color = "red", ... }   text_component{ { ... }, { ... } }   text_component{ raw = '{"text":"Hi"}' }
-lead: Colored text, in vanilla's own shape (the same as datapack JSON): { text = "Hi", color = "red", bold = true, extra = { ... } }. Text is literal, exactly as written ("<red>" shows as those letters), like /tellraw "Hi". Several parts go in a list: text_component{ { text = "Hi ", color = "gold" }, { text = "there" } } (plain text works as a part too: text_component{ "Hi ", { text = "there", color = "red" } }). raw = takes text exactly as /tellraw does, so you can paste from a text generator: raw = '{"text":"Hi","color":"red"}' (single quotes outside, because the JSON has double quotes inside; a Lua long string works too). c.string gives that raw text back, so text_component{ raw = c.string } makes it again. == compares the text.
+lead: Colored text, in vanilla's own shape (the same as datapack JSON): { text = "Hi", color = "red", bold = true, extra = { ... } }. Text is literal, exactly as written ("<red>" shows as those letters), like /tellraw "Hi". Several parts go in a list: text_component{ { text = "Hi ", color = "gold" }, { text = "there" } } (plain text works as a part too: text_component{ "Hi ", { text = "there", color = "red" } }). raw = takes text exactly as /tellraw does, so you can paste from a text generator: raw = '{"text":"Hi","color":"red"}' (single quotes outside, because the JSON has double quotes inside; a Lua long string works too). tostring(c) gives that raw text back, so text_component{ raw = tostring(c) } makes it again. == compares the text.
 arg: text | text · table · text_component | The text: a text (literal), one part { text = , color = , ... }, a list of parts, { raw = text } (/tellraw's form, alone), or a text_component (a fresh copy).
 returns: text_component
-field: string | text | Vanilla's JSON text, like {"text":"Boss","color":"red"}: what raw = takes, and /tellraw too. Paste it into a command or a text generator, keep it as text, or make the component again with text_component{ raw = c.string }.
 example:
   local title = text_component{ text = "Boss", color = "red", bold = true, extra = { { text = " (angry)", color = "gray" } } }
   local line = text_component{ { text = "Hi ", color = "gold" }, "there" }
   local pasted = text_component{ raw = '["",{"text":"Shop","color":"green","bold":true}]' }
-  print(title.string)
+  print(tostring(title))
 try: /lullaby run message{ player = me, text = text_component{ raw = '{"text":"Hello from Lullaby!","color":"gold"}' } }
 expert: Thread | main thread, like every script
-expert: Cost | text 1–3 µs (plain Lua), a table or raw 10–100 µs, c.string 10–100 µs (guess, not measured)
+expert: Cost | text 1–3 µs (plain Lua), a table or raw 10–100 µs, tostring(c) 10–100 µs (guess, not measured)
 expert: Under the hood | text: plain Lua, no Java; a table: vanilla's component codec; raw: vanilla's /tellraw reader (ComponentArgument: SNBT, which also reads JSON); the result is a plain Lua table
 expert: Can fail | fields vanilla's codec refuses; raw text /tellraw refuses
 expert: Reload | plain tables: they go with the Lua state
@@ -668,8 +666,8 @@ text:
   - `<r>`: everything off at once, also hover, click and insert.
   ## Hover: `<hover kind value>` … `</hover>`
   - `<hover text 'Tooltip with <red>tags'>` … : a tooltip, itself read with tags. Put it in quotes when it holds `>`.
-  - `<hover item diamond_sword[damage=5]>` … : the item's tooltip, as in the inventory. Takes the item's text, so `"<hover item " .. it.string .. ">"` shows any item_stack.
-  - `<hover entity uuid>` … : an entity's or player's tooltip (name, type, UUID): `"<hover entity " .. e.string .. ">"`.
+  - `<hover item diamond_sword[damage=5]>` … : the item's tooltip, as in the inventory. Takes the item's text, so `"<hover item " .. tostring(it) .. ">"` shows any item_stack.
+  - `<hover entity uuid>` … : an entity's or player's tooltip (name, type, UUID): `"<hover entity " .. tostring(e) .. ">"`.
   ## Click: `<click kind value>` … `</click>`
   - `run /spawn`: runs the command as the player who clicks (with their permissions).
   - `suggest /msg Steve `: puts the text into their chat line.
@@ -685,7 +683,7 @@ text:
 example:
   message{ player = me, text = styled("<gold><b>Shop</b></gold> <gray>open until <#5f5>8 pm") }
   message{ player = me, text = styled("<click run /spawn><hover text 'Back to <green>spawn'><u>Click here</u></hover></click>") }
-  message{ player = me, text = styled("You found <hover item ", it.string, "><aqua>", it.id, "</aqua></hover>!") }
+  message{ player = me, text = styled("You found <hover item ", tostring(it), "><aqua>", it.id, "</aqua></hover>!") }
 try: /lullaby run message{ player = me, text = styled("<gold>Hello <b>", me.name, "</b></gold>, <click suggest /lullaby run ><hover text '<green>Click me'><u>try a command</u></hover></click>") }
 expert: Thread | main thread, like every script
 expert: Cost | reading the tags is plain Lua, 1–2 µs per tag; then one call to vanilla's component codec, 10–100 µs; a hover item or entity costs what item_stack( ) or entity( ) costs (guess, not measured)

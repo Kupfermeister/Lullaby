@@ -18,6 +18,23 @@ local WEAK_VALUES = { __mode = "v" }
 local kind_of = I.kind_of
 local slot_of = I.slot_of -- object -> its number in Java (Slots.java)
 
+-- The small fields Java reads for worlds, chunks, blocks, block states and the server (nms/WorldFields.java owns the
+-- lists; one line each, in that order): name -> number. data.lua uses I.JAVA_FIELDS.world and .server.
+local JAVA_FIELDS = {}
+do
+	local kinds, i = { "world", "chunk", "block", "block_state", "server" }, 0
+	for line in gmatch(J.object_fields() .. "\n", "([^\n]*)\n") do
+		i = i + 1
+		local fields, names = {}, {}
+		for name, number in gmatch(line, "([%w_]+)=(%d+)") do
+			fields[name] = tonumber(number)
+			names[#names + 1] = name
+		end
+		JAVA_FIELDS[kinds[i]] = { numbers = fields, has = concat(names, ", ") }
+	end
+end
+I.JAVA_FIELDS = JAVA_FIELDS
+
 local function read_only(kind)
 	return function(_, key) error(kind .. " fields can't be changed (." .. tostring(key) .. ")", 2) end
 end
@@ -69,11 +86,20 @@ lead: A loaded world by its id: "overworld" means "minecraft:overworld". nil if 
 arg: id | text · world | The world's id (a world is returned as is).
 returns: world · nil
 field: id | text | The full id: "minecraft:arena_7".
-field: string | text | The text form: the full id, the same as id. world(w.string) gives it again (while loaded).
 field: name | text | The name create_world{ } and load_world{ } take: "arena_7" (the id without "minecraft:"; another namespace stays: "myserver:arena_7").
 field: loaded | boolean | Whether the world is loaded right now. Worlds from worlds( ) can be unloaded; id, name and loaded work then too.
 field: marks | table · nil | The marks of its register_world{ } (a copy: its template's), a fresh copy each read; nil if it has no register_world{ }. Works for unloaded worlds too.
 field: template | world · nil | For a copy made by copy_world{ }: the world it follows (the first one in a chain of copies). nil if it isn't a copy. Works for unloaded worlds too.
+field: seed | number · nil | The world's seed. nil while it isn't loaded (so for every field below).
+field: min_y | number · nil | The lowest block height (-64 in a normal overworld).
+field: max_y | number · nil | The highest block height (319 in a normal overworld).
+field: sea_level | number · nil | The height of its seas (63 in a normal overworld).
+field: weather | text · nil | "clear", "rain" or "thunder".
+field: difficulty | text · nil | "peaceful", "easy", "normal" or "hard" (Paper keeps one per world). modify_world{ } changes it.
+field: spawn | location · nil | Where players without a bed or forced spawn appear (vanilla's world spawn: the block's middle, with yaw and pitch). modify_world{ } changes it.
+field: gamerules | table · nil | Every gamerule by id (vanilla's without minecraft:) and its value: { keep_inventory = false, random_tick_speed = 3, ... }. A copy. modify_world{ } changes them.
+field: players | list of player · nil | The players in it now.
+field: entities | list of entity · nil | Every entity in it now, players too, as a new list each read (can be thousands).
 field: data | table | Saved data of this world, a table that stays like server.data (it takes the same values, see server). It is saved when this world saves (autosave, /save-all, server stop) and before /lullaby reload, into the world's own folder, so it travels with the world: copy_world{ } copies it, delete_world{ } deletes it. Only while the world is loaded. world.data = { } starts over.
 set: data | world.data = { } (a new table; only while loaded)
 note: world.data lives in the world's folder as data/lullaby.snbt (world/dimensions/minecraft/<name>/data/lullaby.snbt), readable SNBT you may edit: as with server.data, a change by hand wins and loads at the next /lullaby reload. When the world unloads (unload_world{ }, delete_world{ }, another plugin), its table is emptied and locked: using it is a red error, load the world and read world.data again. unload_world{ save = false } doesn't save it, like the world itself. /lullaby data world <world> [path] shows it.
@@ -101,6 +127,12 @@ field: parts | table · nil | The entities register_block{ } shows at this block
 field: pos | block_pos | Its position.
 field: world | world | Its world.
 field: location | location | A location at the block's center, yaw 0, pitch 0.
+field: light | number · nil | The light level there, 0 to 15, as mobs and crops see it: the brighter of sky light (with the time of day and weather) and block light. nil if the chunk is not loaded (so for every field below).
+field: sky_light | number · nil | Light from the sky there, 0 to 15 (as if it were noon: the light the block gets from above).
+field: block_light | number · nil | Light from blocks (torches, lava, glowstone, ...), 0 to 15.
+field: biome | text · nil | The biome's id there, like "minecraft:plains".
+field: redstone_power | number · nil | The strongest redstone signal reaching the block from its sides, 0 to 15.
+field: chunk | chunk · nil | The chunk it is in.
 method: a == b | boolean | The same place.
 expert: Java object | none kept: the world id and x, y, z live in Lua; block.state asks Java each time
 expert: Stays valid | always (it is a place); block.state is nil while the chunk isn't loaded
@@ -169,10 +201,11 @@ local STATE = {
 	__index = function(s, key)
 		local info = info_of(s)
 		if key == "type" then return info.type end
-		if key == "string" then return tostring(s) end -- vanilla's text: block_state( ) reads it back
 		if I.BLOCK_FIELD[key] then return field_of(s, key) end
 		local value = info.props[key]
 		if value ~= nil then return value end
+		local n = JAVA_FIELDS.block_state.numbers[key]
+		if n then return I.from_java(J.state_get(state_id[s], n)) end
 		return state_methods[key]
 	end,
 	__newindex = function(_, key)
@@ -216,10 +249,13 @@ field: <property> | boolean · number · text | Each property by its name: s.fac
 field: hardness | number | How long it takes to mine, as vanilla counts it (0: at once, -1: never). Every field register_block{ } sets reads back by the same name: explosion_resistance, friction, speed_factor, jump_factor, light, requires_tool, replaceable, ignited_by_lava, push_reaction, note_instrument, map_color, loot (nil: no drops).
 field: sound | table | { break, step, place, hit, fall (sound ids), volume, pitch }.
 field: tags | list of text | Its block tags, like "minecraft:mineable/pickaxe".
+field: properties | table | Every property and its value: { facing = "north", half = "bottom", waterlogged = false }. An empty table for a block without properties.
+field: all_states | list of block_state | Every state this block can be in (an oak_stairs has 80).
+field: default | block_state | The block's default state (what /setblock places without [ ]).
+field: item | text · nil | The id of the item that places it ("minecraft:oak_stairs"); nil if there is none (fire, water, ...).
 field: air · block_entity · random_ticks · solid · occludes · full_block · collision | boolean | What vanilla works out itself: is it air, does it have a block entity (chests, signs, heads), does it tick randomly, is it solid, does it hide faces behind it, is its collision a full cube, does it have collision at all.
 method: :with{ property = value, ... } | block_state | The state with these properties changed (vanilla's setValue): s:with{ facing = "south" }. s itself stays as it was.
 method: a == b | boolean | The same state (each state exists once).
-field: string | text | Vanilla's text, like "minecraft:oak_stairs[facing=north,half=bottom,...]": block_state(s.string) makes it again, and /setblock takes it.
 expert: Thread | main thread, like every script
 expert: Cost | from text 5–50 µs, the same state again reuses its object; a property: first time 3–20 µs, then 50–200 ns (guess, not measured)
 expert: Under the hood | vanilla's state number (Block.getId) with vanilla's own parser and codec
@@ -487,7 +523,9 @@ local BLOCK_META = {
 		if key == "location" then
 			return I.new_location(I.world_by_id(pos[1]), I.new_vec3(pos[2] + 0.5, pos[3] + 0.5, pos[4] + 0.5))
 		end
-		I.no_field("block", key, "state, parts, pos, world, location", 2)
+		local n = JAVA_FIELDS.block.numbers[key]
+		if n then return I.from_java(J.block_get(slot_of[I.world_by_id(pos[1])], pos[2], pos[3], pos[4], n)) end
+		I.no_field("block", key, "state, parts, pos, world, location, " .. JAVA_FIELDS.block.has, 2)
 	end,
 	__newindex = read_only("block"),
 	__tostring = function(b) local p = block_pos[b] return "block " .. p[2] .. " " .. p[3] .. " " .. p[4] .. " in " .. p[1] end, -- FORMAT
@@ -536,7 +574,9 @@ local CHUNK_META = {
 			return text and entity_list(text) or nil
 		end
 		if key == "data" then return I.chunk_data(c, 2) end -- data.lua
-		I.no_field("chunk", key, "world, pos, loaded, entities, data", 2)
+		local n = JAVA_FIELDS.chunk.numbers[key]
+		if n then return I.from_java(J.chunk_get(slot_of[I.world_by_id(p[1])], p[2], p[3], n)) end
+		I.no_field("chunk", key, "world, pos, loaded, entities, data, " .. JAVA_FIELDS.chunk.has, 2)
 	end,
 	__newindex = function(c, key, value)
 		if key == "data" then return I.set_chunk_data(c, value, 2) end -- data.lua
@@ -548,6 +588,38 @@ local CHUNK_META = {
 	__metatable = false,
 }
 I.object_meta.chunk = CHUNK_META
+
+local MODIFY_CHUNK_TAKES = I.takes(0, "chunk", "force_loaded")
+
+--[[doc
+name: modify_chunk{ }
+kind: doing
+group: Worlds
+words: forceload force load keep loaded chunk
+sets: chunk
+syntax: modify_chunk{ chunk = chunk, force_loaded = true }
+lead: Changes a chunk. force_loaded = true keeps it loaded (and loads it now), as /forceload add; false lets it unload again.
+arg: chunk | chunk | Which chunk.
+arg: force_loaded | boolean | Keep it loaded or not.
+returns: boolean (false if its world isn't loaded)
+try: /lullaby run modify_chunk{ chunk = me.chunk, force_loaded = true } print(me.chunk.force_loaded)
+expert: Thread | main thread, like every script
+expert: Cost | 1–10 µs; loading the chunk (true) can take milliseconds (guess, not measured)
+expert: Under the hood | vanilla's ServerLevel.setChunkForced, as /forceload; saved with the world
+expert: Can fail | not a chunk, force_loaded missing or not true/false
+expert: Reload | the chunk stays as it is
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.modify_chunk(a)
+	-- FORMAT: modify_chunk{} without { } or without a chunk
+	if type(a) ~= "table" or kind_of[a.chunk] ~= "chunk" then
+		error("modify_chunk{}: needs { chunk = chunk, force_loaded = true }", 2)
+	end
+	I.only(a, "modify_chunk{}", MODIFY_CHUNK_TAKES, 2)
+	local p = chunk_pos[a.chunk]
+	return J.chunk_modify(I.wire({ chunk = { slot_of[I.world_by_id(p[1])], p[2], p[3] }, force_loaded = a.force_loaded }))
+end
 
 -- A chunk's world id, x and z (data.lua keeps c.data by them).
 function I.chunk_parts(c)
@@ -582,6 +654,11 @@ field: world | world | Its world.
 field: pos | chunk_pos | Its position, in chunks.
 field: loaded | boolean | Whether it is loaded right now.
 field: entities | list of entity · nil | Every entity whose position is in this chunk, players too, as a new list each read; nil while the chunk isn't loaded.
+field: players | list of player · nil | The players standing in it; nil while it isn't loaded.
+field: block_entities | list of block · nil | Every block in it that has a block entity (chests, signs, heads, furnaces, ...); nil while it isn't loaded.
+field: force_loaded | boolean | Whether it is kept loaded (as /forceload). Also while unloaded. modify_chunk{ } changes it.
+field: inhabited_time | number · nil | Ticks players have spent in it all together (vanilla's InhabitedTime: it makes mobs harder); nil while it isn't loaded.
+field: slime_chunk | boolean | Whether slimes spawn in it below y 40 (vanilla's rule from the seed). Also while unloaded.
 field: data | table | Saved data of this chunk, a table that stays like server.data (it takes the same values, see server). It is saved inside the chunk itself, so it travels with the chunk: a chunk that is reset or regenerated loses it. Reading it needs the chunk loaded (else a red error: check chunk.loaded). Keep data of single blocks here too, under a key of your own, like chunk.data[x .. "," .. y .. "," .. z]. One text (a value or a key) can be at most 65535 bytes here, the most a chunk holds; a longer one is left out with a red error. chunk.data = { } starts over.
 set: data | chunk.data = { } (a new table; only while loaded)
 note: A table you keep (local data = chunk.data) stays the chunk's real data, also after the chunk unloads: changes are still saved (at the next autosave Lullaby loads the chunk in the background to write them) and chunk.data gives the same table when the chunk is back. So every chunk's data read since the last /lullaby reload stays in memory and is checked for changes when its world saves. Only if something else changed the chunk's saved data meanwhile (a world editing tool) the chunk's version wins: the old table is then emptied and locked, and using it is a red error. The same happens when the chunk's world unloads. /lullaby data chunk [path] shows the data of the chunk you stand in.

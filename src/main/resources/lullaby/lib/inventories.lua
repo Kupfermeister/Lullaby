@@ -68,8 +68,7 @@ INVENTORY.__index = function(inv, key)
 	if key == "ender" then return t[2] end
 	if key == "group" then return t[3] end
 	if key == "size" then return J.inventory_size(target(inv)) end
-	if key == "string" then return INVENTORY.__tostring(inv) end
-	I.no_field("inventory", key, "item_in_slot, player, ender, group, size, string", 2)
+	I.no_field("inventory", key, "item_in_slot, player, ender, group, size", 2)
 end
 
 INVENTORY.__newindex = function(_, key)
@@ -125,7 +124,6 @@ field: player | player | Whose it is.
 field: ender | boolean | true for an ender chest.
 field: group | text · nil | The inventory group it was asked for; nil for the live one.
 field: size | number | How many slots: 43 for an inventory (Paper's numbering: 36 items, 4 armor, offhand, then 41 body and 42 saddle, which players leave empty), 27 for an ender chest.
-field: string | text | The text form, for messages: "inventory of player Steve (group arena)".
 example:
   local sword = player.inventory.item_in_slot{
     slot = "hotbar.0",

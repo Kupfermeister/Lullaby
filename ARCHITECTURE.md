@@ -83,7 +83,10 @@ never goes through it, so this rule stays true for Lullaby itself. Names are Moj
 | [BlockEdit.java](src/main/java/io/github/kupfermeister/lullaby/nms/BlockEdit.java) | The block engine's unit of work: blocks of one world packed per chunk section (palette of vanilla state numbers, 4096 indices, 0 = untouched), built by a `Builder` on any one thread, unchangeable once built; also the undo file format. |
 | [BlockEngine.java](src/main/java/io/github/kupfermeister/lullaby/nms/BlockEngine.java) | The block engine, for every big block job (LullaBlend now, a `fill{}` action later): **show** an edit as fake blocks to chosen players (a hook in their pipeline puts the fake blocks back into every chunk and block update the server sends), and **write** an edit straight into the chunk sections like FAWE (no block updates or physics; at most `block_write_ms` per tick; then Paper's light engine lights the chunks again and they are resent; gives back the old blocks as an undo edit). The block worker thread runs build jobs (`work`). Lives as long as the plugin. |
 | [MosaicSender.java](src/main/java/io/github/kupfermeister/lullaby/nms/MosaicSender.java) | Sound mosaicing's packets: built on the main thread, sent by the playback thread. |
-| [Nms.java](src/main/java/io/github/kupfermeister/lullaby/nms/Nms.java) | Small vanilla reads and actions without a bigger class yet. |
+| [EntityActions.java](src/main/java/io/github/kupfermeister/lullaby/nms/EntityActions.java) | `add_effect{}`, `clear_effect{}`, `modify_attribute{}` and `clientside_modify_entity{}` (a copy of the entity, never in a world, takes its data; modify_entity's own code changes the copy; only what changed goes to the viewers as vanilla's entity data packet, plus game mode, abilities and tab list packets for players). |
+| [PlayerCommands.java](src/main/java/io/github/kupfermeister/lullaby/nms/PlayerCommands.java) | `player.shown_commands` and `player.allowed_commands`: Paper's PlayerCommandSendEvent drops the hidden ones from vanilla's command tree; a command that isn't allowed is cancelled and answered by vanilla's own command runner parsing it against an empty dispatcher (vanilla's exact unknown-command reply). Per player for the plugin's lifetime, dropped at quit. |
+| [WorldFields.java](src/main/java/io/github/kupfermeister/lullaby/nms/WorldFields.java) | Owner of the small fields of worlds, chunks, blocks, block states and the server (one enum each; the library reads the names once, J.object_fields, and asks by number), and `modify_world{}`, `modify_chunk{}`. |
+| [Nms.java](src/main/java/io/github/kupfermeister/lullaby/nms/Nms.java) | Small vanilla reads and actions without a bigger class yet (also vanilla's color names and the registry lists of the all_...( ) functions). |
 
 The library, in `src/main/resources/lullaby/lib/` (loaded in this order; each file starts with a comment saying
 what it holds and gets three tables: `J` Java functions, `lib` what scripts see as globals, `I` internal):
@@ -92,7 +95,7 @@ what it holds and gets three tables: `J` Java functions, `lib` what scripts see 
 |---|---|
 | [core.lua](src/main/resources/lullaby/lib/core.lua) | Error reports, config, the sandbox (what is locked), `type_of`. |
 | [profile.lua](src/main/resources/lullaby/lib/profile.lua) | `measure{}`, `tally{}` and the script rows of a profile: tasks.lua times every resume of a task and every final through `P.begin` and `P.finish` (own time, the cost of measuring taken off). One check of `P.on` while no profile runs. |
-| [values.lua](src/main/resources/lullaby/lib/values.lua) | Positions, rotations, boxes, location. Pure Lua; calls Java only to turn a dimension name into its id (`J.dimension_id`). |
+| [values.lua](src/main/resources/lullaby/lib/values.lua) | Positions, rotations, boxes, location, color, and the game's lists (`all_blocks( )`, ...). Plain Lua; calls Java only to turn a dimension name into its id (`J.dimension_id`), for vanilla's color names once and for the lists (each made once and kept). |
 | [tasks.lua](src/main/resources/lullaby/lib/tasks.lua) | `run`, `wait`, `stop` and the scheduler that resumes waiting tasks (coroutines) each tick. |
 | [events.lua](src/main/resources/lullaby/lib/events.lua) | `on`, `after`, event objects. |
 | [entities.lua](src/main/resources/lullaby/lib/entities.lua) | Player, entity, client_entity, damage, profile, effect, blueprint; `modify_entity{}`, `teleport{}`, `remove_entity{}`, `blueprint{}`, `summon{}`, `clientside_summon{}`. Also what every object kind shares (`I.object_meta`, `I.object_kind`) and `I.from_java` (with its "tree": a table of values from Java, e.g. `display_data`). |
@@ -116,8 +119,11 @@ Other files:
   their kinds and setters. GENERATED at build by [EventList.java](tools/events/EventList.java) from Paper's API jar
   (Gradle task `events`), which owns the rules (what an event and a field is, the naming rule, the kinds); the format
   is in the file's header. It is in the repo because the docs site reads it too. Never edited by hand.
-- [tools/docs/](tools/docs/Docs.java): the docs site builder (`Docs.java`, `site.html`, the guide, Lua included, in
-  [guide.txt](tools/docs/guide.txt)). Not part of the plugin. It makes one page per event from `events.txt` and the hand
+- [tools/docs/](tools/docs/Docs.java): the docs site builder (`Docs.java`, `site.html`, the guide in
+  [guide.txt](tools/docs/guide.txt), one page per Lua keyword and standard function in [lua.txt](tools/docs/lua.txt)).
+  Its sections (Actions, Registries, Types with their makers, Fields with one page per field, Functions, Lua) come
+  from rules in `sections` and `fieldPages`, nothing by hand. Each page has an Edit button: VS Code at the line when
+  built on a PC, GitHub's editor on the published site. Not part of the plugin. It makes one page per event from `events.txt` and the hand
   marks in [event-marks.txt](tools/docs/event-marks.txt) (tested, busy, thread), which give the status dot.
 - [types.lua](tools/docs/design/types.lua): the agreed list of every value type, a design page, not loaded.
 - [tools/vscode/](tools/vscode/extension.js): the VS Code extension (not part of the plugin): a docs link on every
@@ -383,5 +389,5 @@ Marked so nobody mistakes them for features: event fields Lullaby can't read yet
 those, merchant offers, ...; `?` kinds in events.txt), new block snapshots in a changed list (only existing ones can be
 kept, removed or given another state), and events Paper fires off the main thread (chat, pre-login); saved data on
 items (`server.data`, `w.data`, `c.data` and `entity.data` exist so far); a generated packet system (`on_packet`, `send_packet`) on the same send core;
-chests' and entities' inventories (players' inventories and ender chests exist so far); more entity fields and actions (equipment, effects, full NBT in blueprints); changing a client_entity's viewers; a separate particle engine on clientside entities (batching, short moves);
+chests' and entities' inventories (players' inventories and ender chests exist so far); full NBT in blueprints; world time and weather changes (26.x moved time to world clocks), the world border, a player's open inventory and spawn point; clientside_modify_entity{ } keeping its values when the server sends the real ones; changing a client_entity's viewers; a separate particle engine on clientside entities (batching, short moves);
 script actions on the block engine (`fill{}`, pasting schematics); mixins as an optional add-on.

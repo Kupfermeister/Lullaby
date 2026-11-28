@@ -199,10 +199,25 @@ public final class Fields {
         return found;
     }
 
+    private static final int COLOR = Codecs.kindIndex("color");
+
+    /** Whether a wire value is a color (values.lua keeps r, g, b, a at [1] to [4], each 0 to 255). */
+    public static boolean isColor(Object value) {
+        return value instanceof Wire.Table t && t.kind == COLOR;
+    }
+
+    /** A color's ARGB number (alpha in the highest byte). */
+    static int argbOf(Wire.Table t) {
+        int[] c = new int[4];
+        for (int i = 0; i < 4; i++) c[i] = ((Number) t.array.get(i)).intValue();
+        return c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2];
+    }
+
     // ---- checks of single values (also for list entries: "pos[3]") ----
 
     public double number(Object value, String field) {
         if (value instanceof Double d) return d;
+        if (isColor(value)) return argbOf((Wire.Table) value) & 0xFFFFFFFFL; // a color counts as its ARGB number
         if (value instanceof Long l) return l;
         throw wrong(field, "a number", value);
     }

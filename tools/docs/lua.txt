@@ -1,0 +1,1175 @@
+# Lua itself, for the docs site (read by tools/docs/Docs.java after the library files): its syntax and the
+# standard functions scripts get. One page each, in the group Lua. The function lists are what the sandbox really
+# hands a script (core.lua: build_sandbox and I.std_copies; checked on the test server 2026-11-29 by printing every
+# key of string, table, math, coroutine and bit). pairs, next, print, pcall, xpcall and tostring are Lullaby's own
+# versions and have their pages in core.lua.
+--[[doc
+id: comments
+name: -- comments
+kind: lua
+group: Lua
+sub: Syntax
+syntax: -- to the end of the line
+  --[[ over
+  many lines ]]
+lead: Text Lua skips: notes for people.
+status: unconfirmed
+]]
+--[[doc
+id: local
+name: local
+kind: lua
+group: Lua
+sub: Syntax
+syntax: local name = value
+lead: Makes a variable that only this file, function or block sees. Without local a variable is global: every function of the file sees it, and a typo makes a new one instead of an error.
+example: local count = 0
+  local a, b = 1, 2
+status: unconfirmed
+]]
+--[[doc
+id: nil
+name: nil
+kind: lua
+group: Lua
+sub: Syntax
+syntax: nil
+lead: Nothing: a variable never set, a missing table key, a function that returns nothing. Only nil and false count as false in if.
+example: local x
+  if x == nil then print("nothing yet") end
+status: unconfirmed
+]]
+--[[doc
+id: true
+name: true
+kind: lua
+group: Lua
+sub: Syntax
+syntax: true
+lead: The yes value (a boolean).
+status: unconfirmed
+]]
+--[[doc
+id: false
+name: false
+kind: lua
+group: Lua
+sub: Syntax
+syntax: false
+lead: The no value (a boolean). Only false and nil count as false in if: 0 and "" are true.
+status: unconfirmed
+]]
+--[[doc
+id: numbers
+name: numbers
+kind: lua
+group: Lua
+sub: Syntax
+syntax: 42   -3.5   1e6   0xff
+lead: All numbers are one kind (64-bit floating point): whole numbers are exact up to 2^53.
+status: unconfirmed
+]]
+--[[doc
+id: strings_syntax
+name: text (strings)
+kind: lua
+group: Lua
+sub: Syntax
+syntax: "double"   'single'   [[long
+  text]]
+lead: Text between quotes. Inside quotes \n is a new line, \" a quote, \\ a backslash. [[ ]] takes text over many lines exactly as written. Join texts with ..
+example: local name = "Steve"
+  print("Hi " .. name)
+also: string
+status: unconfirmed
+]]
+--[[doc
+id: operators
+name: operators
+kind: lua
+group: Lua
+sub: Syntax
+syntax: + - * / % ^   == ~= < > <= >=   ..   #
+lead: Math (% is the rest of a division, ^ the power), comparing (~= is "not equal"), joining text (..) and length (#t: how many items a list has, #s: how many bytes a text has).
+example: print(7 % 3, 2 ^ 10, "a" .. "b", #{ 1, 2, 3 })
+status: unconfirmed
+]]
+--[[doc
+id: and
+name: and, or, not
+kind: lua
+group: Lua
+sub: Syntax
+syntax: a and b   a or b   not a
+lead: and: a if a is false or nil, else b. or: a if a is true, else b. not: true for false and nil, false for everything else. or gives a default: name = name or "Steve".
+example: local speed = given_speed or 1
+also: or not
+status: unconfirmed
+]]
+--[[doc
+id: tables
+name: tables { }
+kind: lua
+group: Lua
+sub: Syntax
+syntax: { 1, 2, 3 }   { name = "Steve", age = 3 }   t[key]   t.key
+lead: The one way to group values: a list (keys 1, 2, 3, ...), a record (named keys), or both. t.key is t["key"]. A table is shared, not copied, when given to a variable or a function.
+example: local p = { name = "Steve", items = { "apple", "bread" } }
+  print(p.name, p.items[1], #p.items)
+also: table list
+status: unconfirmed
+]]
+--[[doc
+id: function
+name: function
+kind: lua
+group: Lua
+sub: Syntax
+syntax: function name(a, b)
+    ...
+  end
+lead: Makes a function: code that runs when it is called. A function is a value: it can be stored in a variable or a table and given to another function (on{ }, run{ }).
+example: local function double(x)
+    return x * 2
+  end
+  print(double(21))
+status: unconfirmed
+]]
+--[[doc
+id: return
+name: return
+kind: lua
+group: Lua
+sub: Syntax
+syntax: return value, ...
+lead: Ends the function and gives the values back to whoever called it. Must be the last line of its block.
+status: unconfirmed
+]]
+--[[doc
+id: varargs
+name: ... (varargs)
+kind: lua
+group: Lua
+sub: Syntax
+syntax: function f(...) local all = { ... } end
+lead: Any number of arguments. select("#", ...) counts them, select(n, ...) gives the n-th and the rest.
+example: local function sum(...)
+    local total = 0
+    for _, n in ipairs({ ... }) do total = total + n end
+    return total
+  end
+status: unconfirmed
+]]
+--[[doc
+id: methods
+name: methods (:)
+kind: lua
+group: Lua
+sub: Syntax
+syntax: object:name(a)
+lead: o:name(a) is o.name(o, a): the value before the colon goes in as the first argument (called self inside a function defined with a colon). Lullaby's values use it: pos:offset(0, 1, 0).
+example: local s = "hello"
+  print(s:upper())
+status: unconfirmed
+]]
+--[[doc
+id: if
+name: if
+kind: lua
+group: Lua
+sub: Syntax
+syntax: if a then
+    ...
+  elseif b then
+    ...
+  else
+    ...
+  end
+lead: Runs the first block whose condition is true (anything but false and nil).
+example: if p.health < 5 then
+    message{
+      player = p,
+      text = "Careful!",
+    }
+  end
+also: then else elseif
+status: unconfirmed
+]]
+--[[doc
+id: for
+name: for
+kind: lua
+group: Lua
+sub: Syntax
+syntax: for i = 1, 10 do ... end
+  for i = 10, 1, -1 do ... end
+  for key, value in pairs(t) do ... end
+lead: Repeats a block. With numbers: from, to and an optional step. With in: once per item that pairs( ) or ipairs( ) gives.
+example: for i, name in ipairs({ "a", "b" }) do
+    print(i, name)
+  end
+also: in
+status: unconfirmed
+]]
+--[[doc
+id: while
+name: while
+kind: lua
+group: Lua
+sub: Syntax
+syntax: while condition do
+    ...
+  end
+lead: Repeats the block as long as the condition is true; checks before each round.
+status: unconfirmed
+]]
+--[[doc
+id: repeat
+name: repeat ... until
+kind: lua
+group: Lua
+sub: Syntax
+syntax: repeat
+    ...
+  until condition
+lead: Repeats the block until the condition is true; checks after each round, so it runs at least once.
+also: until
+status: unconfirmed
+]]
+--[[doc
+id: do
+name: do ... end
+kind: lua
+group: Lua
+sub: Syntax
+syntax: do
+    ...
+  end
+lead: A block of its own: local variables made inside end with it. Also the body of for and while.
+status: unconfirmed
+]]
+--[[doc
+id: end
+name: end
+kind: lua
+group: Lua
+sub: Syntax
+syntax: end
+lead: Closes a function, if, for, while or do block.
+status: unconfirmed
+]]
+--[[doc
+id: break
+name: break
+kind: lua
+group: Lua
+sub: Syntax
+syntax: break
+lead: Leaves the nearest for, while or repeat at once.
+status: unconfirmed
+]]
+--[[doc
+id: goto
+name: goto
+kind: lua
+group: Lua
+sub: Syntax
+syntax: goto name   ::name::
+lead: Jumps to a label in the same function. Most often used to skip to the next round of a loop (Lua has no continue).
+example: for i = 1, 5 do
+    if i == 3 then goto continue end
+    print(i)
+    ::continue::
+  end
+also: continue
+status: unconfirmed
+]]
+--[[doc
+id: metatables
+name: metatables
+kind: lua
+group: Lua
+sub: Syntax
+syntax: setmetatable(t, { __index = ..., __add = ... })
+lead: A table of special keys that changes how another table acts: missing keys (__index), operators (__add, __eq, __lt, ...), calling it (__call), text form (__tostring). Most scripts never need it.
+status: unconfirmed
+]]
+--[[doc
+id: assert
+name: assert( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: assert(value, message?)
+lead: An error with message if value is false or nil; else gives all its arguments back.
+example: local w = assert(world("arena"), "no arena world")
+status: unconfirmed
+]]
+--[[doc
+id: error
+name: error( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: error(message, level?)
+lead: Stops with an error: a red message with file and line, like any other error. level 2 points at the line that called this function.
+status: unconfirmed
+]]
+--[[doc
+id: ipairs
+name: ipairs( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: for i, value in ipairs(list) do ... end
+lead: Goes through a list in order: 1, 2, 3, ... and stops at the first nil.
+status: unconfirmed
+]]
+--[[doc
+id: select
+name: select( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: select(n, ...)   select("#", ...)
+lead: The n-th argument and everything after it, or with "#" how many arguments there are.
+status: unconfirmed
+]]
+--[[doc
+id: tonumber
+name: tonumber( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: tonumber(text, base?)
+lead: A number from text ("42" gives 42), nil if the text is no number. base 2 to 36 reads other number systems: tonumber("ff", 16) gives 255.
+status: unconfirmed
+]]
+--[[doc
+id: type
+name: type( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: type(value)
+lead: Lua's kind of a value: "nil", "boolean", "number", "string", "table", "function", "thread" or "userdata". Lullaby's objects are tables to Lua; type_of( ) gives their real name.
+status: unconfirmed
+]]
+--[[doc
+id: unpack
+name: unpack( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: unpack(list, from?, to?)
+lead: The items of a list as separate values: unpack({ 1, 2 }) gives 1, 2.
+status: unconfirmed
+]]
+--[[doc
+id: rawequal
+name: rawequal( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: rawequal(a, b)
+lead: == without __eq: true only for the very same table.
+status: unconfirmed
+]]
+--[[doc
+id: rawget
+name: rawget( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: rawget(table, key)
+lead: t[key] without __index.
+status: unconfirmed
+]]
+--[[doc
+id: rawset
+name: rawset( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: rawset(table, key, value)
+lead: t[key] = value without __newindex.
+status: unconfirmed
+]]
+--[[doc
+id: getmetatable
+name: getmetatable( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: getmetatable(value)
+lead: The metatable of a table, or nil. Lullaby's objects and text don't hand theirs out.
+status: unconfirmed
+]]
+--[[doc
+id: setmetatable
+name: setmetatable( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: setmetatable(table, metatable)
+lead: Gives a table a metatable (see metatables) and returns the table.
+status: unconfirmed
+]]
+--[[doc
+id: _VERSION
+name: _VERSION
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: _VERSION
+lead: The Lua version as text: "Lua 5.1" (LuaJIT runs Lua 5.1 with some 5.2 additions).
+status: unconfirmed
+]]
+--[[doc
+id: load
+name: load( ) and loadstring( )
+kind: lua
+group: Lua
+sub: Basic functions
+syntax: local f, err = load(code, name?)
+lead: Turns Lua code in a text into a function (not run yet), or nil and the error. Text only; the code gets the calling script's globals.
+example: local f = load("return 1 + 1")
+  print(f())
+also: loadstring
+status: unconfirmed
+]]
+--[[doc
+id: string.byte
+name: string.byte( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.byte(s, i?, j?)
+  s:byte(...)
+lead: The byte numbers of characters i to j (default the first).
+status: unconfirmed
+]]
+--[[doc
+id: string.char
+name: string.char( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.char(n, ...)
+  s:char(...)
+lead: Text made from byte numbers: string.char(72, 105) gives "Hi".
+status: unconfirmed
+]]
+--[[doc
+id: string.dump
+name: string.dump( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.dump(f)
+  s:dump(...)
+lead: A function as LuaJIT bytecode text. load( ) here takes text only, so this has little use in scripts.
+status: unconfirmed
+]]
+--[[doc
+id: string.find
+name: string.find( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.find(s, pattern, start?, plain?)
+  s:find(...)
+lead: Where pattern is in s: start and end position (and captures), or nil. plain = true searches the exact text. Patterns: . any character, %d a digit, %a a letter, %s a space, + one or more, * any number, ? optional, ^ start, $ end, ( ) a capture, %. a real dot.
+status: unconfirmed
+]]
+--[[doc
+id: string.format
+name: string.format( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.format(form, ...)
+  s:format(...)
+lead: Text with values put in: %d whole number, %.2f number with 2 decimals, %s text, %x hex, %5d padded to 5 wide, %% a percent sign.
+status: unconfirmed
+]]
+--[[doc
+id: string.gmatch
+name: string.gmatch( )
+kind: lua
+group: Lua
+sub: string
+syntax: for word in string.gmatch(s, pattern) do ... end
+  s:gmatch(...)
+lead: Every match of pattern in s, one per loop round. Patterns: . any character, %d a digit, %a a letter, %s a space, + one or more, * any number, ? optional, ^ start, $ end, ( ) a capture, %. a real dot.
+status: unconfirmed
+]]
+--[[doc
+id: string.gsub
+name: string.gsub( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.gsub(s, pattern, replacement, max?)
+  s:gsub(...)
+lead: A copy of s with every match replaced (by text, a table lookup or a function's result), and how many were replaced. Patterns: . any character, %d a digit, %a a letter, %s a space, + one or more, * any number, ? optional, ^ start, $ end, ( ) a capture, %. a real dot.
+status: unconfirmed
+]]
+--[[doc
+id: string.len
+name: string.len( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.len(s)
+  s:len(...)
+lead: The length in bytes, the same as #s. A letter like ä or an emoji takes more than one byte.
+status: unconfirmed
+]]
+--[[doc
+id: string.lower
+name: string.lower( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.lower(s)
+  s:lower(...)
+lead: A copy in small letters (A to Z only).
+status: unconfirmed
+]]
+--[[doc
+id: string.match
+name: string.match( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.match(s, pattern, start?)
+  s:match(...)
+lead: The first match of pattern (or its captures), or nil. Patterns: . any character, %d a digit, %a a letter, %s a space, + one or more, * any number, ? optional, ^ start, $ end, ( ) a capture, %. a real dot.
+status: unconfirmed
+]]
+--[[doc
+id: string.rep
+name: string.rep( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.rep(s, n)
+  s:rep(...)
+lead: s n times in a row.
+status: unconfirmed
+]]
+--[[doc
+id: string.reverse
+name: string.reverse( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.reverse(s)
+  s:reverse(...)
+lead: s backwards (byte by byte).
+status: unconfirmed
+]]
+--[[doc
+id: string.sub
+name: string.sub( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.sub(s, i, j?)
+  s:sub(...)
+lead: The part from position i to j (negative counts from the end: -1 is the last).
+status: unconfirmed
+]]
+--[[doc
+id: string.upper
+name: string.upper( )
+kind: lua
+group: Lua
+sub: string
+syntax: string.upper(s)
+  s:upper(...)
+lead: A copy in capital letters (a to z only).
+status: unconfirmed
+]]
+--[[doc
+id: table.concat
+name: table.concat( )
+kind: lua
+group: Lua
+sub: table
+syntax: table.concat(list, between?, i?, j?)
+lead: The items of a list joined into one text: table.concat({ "a", "b" }, ", ") gives "a, b".
+status: unconfirmed
+]]
+--[[doc
+id: table.insert
+name: table.insert( )
+kind: lua
+group: Lua
+sub: table
+syntax: table.insert(list, value)   table.insert(list, pos, value)
+lead: Adds value at the end, or at pos (the rest moves up).
+status: unconfirmed
+]]
+--[[doc
+id: table.remove
+name: table.remove( )
+kind: lua
+group: Lua
+sub: table
+syntax: table.remove(list, pos?)
+lead: Takes out and returns the item at pos (default the last); the rest moves down.
+status: unconfirmed
+]]
+--[[doc
+id: table.sort
+name: table.sort( )
+kind: lua
+group: Lua
+sub: table
+syntax: table.sort(list, less?)
+lead: Sorts a list in place, smallest first, or by less(a, b) (true if a goes before b).
+status: unconfirmed
+]]
+--[[doc
+id: table.maxn
+name: table.maxn( )
+kind: lua
+group: Lua
+sub: table
+syntax: table.maxn(t)
+lead: The biggest number key of t, also past gaps.
+status: unconfirmed
+]]
+--[[doc
+id: table.move
+name: table.move( )
+kind: lua
+group: Lua
+sub: table
+syntax: table.move(from, f, e, t, to?)
+lead: Copies items f to e of one list to position t of another (or the same) list.
+status: unconfirmed
+]]
+--[[doc
+id: table.getn
+name: table.getn( )
+kind: lua
+group: Lua
+sub: table
+syntax: table.getn(list)
+lead: Old form of #list (Lua 5.0).
+status: unconfirmed
+]]
+--[[doc
+id: table.foreach
+name: table.foreach( )
+kind: lua
+group: Lua
+sub: table
+syntax: table.foreach(t, f)
+lead: Old (Lua 5.0): calls f(key, value) for every pair; use for ... in pairs( ) instead.
+status: unconfirmed
+]]
+--[[doc
+id: table.foreachi
+name: table.foreachi( )
+kind: lua
+group: Lua
+sub: table
+syntax: table.foreachi(list, f)
+lead: Old (Lua 5.0): calls f(i, value) for every list item; use for ... in ipairs( ) instead.
+status: unconfirmed
+]]
+--[[doc
+id: math.abs
+name: math.abs( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.abs(x)
+lead: Gives the value without its sign.
+status: unconfirmed
+]]
+--[[doc
+id: math.ceil
+name: math.ceil( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.ceil(x)
+lead: Gives the next whole number up.
+status: unconfirmed
+]]
+--[[doc
+id: math.floor
+name: math.floor( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.floor(x)
+lead: Gives the next whole number down.
+status: unconfirmed
+]]
+--[[doc
+id: math.max
+name: math.max( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.max(x, ...)
+lead: Gives the biggest of its arguments.
+status: unconfirmed
+]]
+--[[doc
+id: math.min
+name: math.min( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.min(x, ...)
+lead: Gives the smallest of its arguments.
+status: unconfirmed
+]]
+--[[doc
+id: math.sqrt
+name: math.sqrt( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.sqrt(x)
+lead: Gives the square root.
+status: unconfirmed
+]]
+--[[doc
+id: math.pow
+name: math.pow( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.pow(x, y)
+lead: Gives x to the power y (the same as x ^ y).
+status: unconfirmed
+]]
+--[[doc
+id: math.exp
+name: math.exp( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.exp(x)
+lead: Gives e to the power x.
+status: unconfirmed
+]]
+--[[doc
+id: math.log
+name: math.log( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.log(x)
+lead: Gives the natural logarithm.
+status: unconfirmed
+]]
+--[[doc
+id: math.log10
+name: math.log10( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.log10(x)
+lead: Gives the logarithm to base 10.
+status: unconfirmed
+]]
+--[[doc
+id: math.fmod
+name: math.fmod( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.fmod(x, y)
+lead: Gives the rest of x / y, with the sign of x.
+status: unconfirmed
+]]
+--[[doc
+id: math.modf
+name: math.modf( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.modf(x)
+lead: Gives the whole part and the fraction part.
+status: unconfirmed
+]]
+--[[doc
+id: math.frexp
+name: math.frexp( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.frexp(x)
+lead: Gives m and e with x = m * 2^e.
+status: unconfirmed
+]]
+--[[doc
+id: math.ldexp
+name: math.ldexp( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.ldexp(x, y)
+lead: Gives x * 2^y.
+status: unconfirmed
+]]
+--[[doc
+id: math.sin
+name: math.sin( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.sin(x)
+lead: Gives the sine (in radians).
+status: unconfirmed
+]]
+--[[doc
+id: math.cos
+name: math.cos( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.cos(x)
+lead: Gives the cosine (in radians).
+status: unconfirmed
+]]
+--[[doc
+id: math.tan
+name: math.tan( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.tan(x)
+lead: Gives the tangent (in radians).
+status: unconfirmed
+]]
+--[[doc
+id: math.asin
+name: math.asin( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.asin(x)
+lead: Gives the arc sine, in radians.
+status: unconfirmed
+]]
+--[[doc
+id: math.acos
+name: math.acos( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.acos(x)
+lead: Gives the arc cosine, in radians.
+status: unconfirmed
+]]
+--[[doc
+id: math.atan
+name: math.atan( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.atan(x)
+lead: Gives the arc tangent, in radians.
+status: unconfirmed
+]]
+--[[doc
+id: math.atan2
+name: math.atan2( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.atan2(x, y)
+lead: Gives the angle of the point (y, x) as atan2(y, x), in radians.
+status: unconfirmed
+]]
+--[[doc
+id: math.sinh
+name: math.sinh( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.sinh(x)
+lead: Gives the hyperbolic sine.
+status: unconfirmed
+]]
+--[[doc
+id: math.cosh
+name: math.cosh( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.cosh(x)
+lead: Gives the hyperbolic cosine.
+status: unconfirmed
+]]
+--[[doc
+id: math.tanh
+name: math.tanh( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.tanh(x)
+lead: Gives the hyperbolic tangent.
+status: unconfirmed
+]]
+--[[doc
+id: math.deg
+name: math.deg( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.deg(x)
+lead: Gives radians as degrees.
+status: unconfirmed
+]]
+--[[doc
+id: math.rad
+name: math.rad( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.rad(x)
+lead: Gives degrees as radians.
+status: unconfirmed
+]]
+--[[doc
+id: math.random
+name: math.random( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.random()   math.random(n)   math.random(a, b)
+lead: A random number: from 0 up to (not including) 1, a whole number from 1 to n, or from a to b.
+example: local roll = math.random(1, 6)
+status: unconfirmed
+]]
+--[[doc
+id: math.randomseed
+name: math.randomseed( )
+kind: lua
+group: Lua
+sub: math
+syntax: math.randomseed(n)
+lead: Starts the random numbers at n: the same n gives the same numbers again. Every script file has its own math table, but the numbers come from one shared source.
+status: unconfirmed
+]]
+--[[doc
+id: math.pi
+name: math.pi
+kind: lua
+group: Lua
+sub: math
+syntax: math.pi
+lead: The number pi (3.14159...).
+status: unconfirmed
+]]
+--[[doc
+id: math.huge
+name: math.huge
+kind: lua
+group: Lua
+sub: math
+syntax: math.huge
+lead: Infinity: bigger than every other number (-math.huge is smaller than every other).
+status: unconfirmed
+]]
+--[[doc
+id: coroutine.create
+name: coroutine.create( )
+kind: lua
+group: Lua
+sub: coroutine
+syntax: coroutine.create(f)
+lead: A coroutine (a function that can pause) from f; starts paused.
+status: unconfirmed
+]]
+--[[doc
+id: coroutine.resume
+name: coroutine.resume( )
+kind: lua
+group: Lua
+sub: coroutine
+syntax: coroutine.resume(co, ...)
+lead: Runs the coroutine until it pauses or ends: true and the values it paused with, or false and the error. Lullaby's own stops (stop{ }, the time limit) go through instead of being caught.
+status: unconfirmed
+]]
+--[[doc
+id: coroutine.yield
+name: coroutine.yield( )
+kind: lua
+group: Lua
+sub: coroutine
+syntax: coroutine.yield(...)
+lead: Pauses the running coroutine; its resume( ) gives these values back. Lullaby's tasks use wait( ) for waiting instead.
+status: unconfirmed
+]]
+--[[doc
+id: coroutine.status
+name: coroutine.status( )
+kind: lua
+group: Lua
+sub: coroutine
+syntax: coroutine.status(co)
+lead: "running", "suspended", "normal" or "dead".
+status: unconfirmed
+]]
+--[[doc
+id: coroutine.running
+name: coroutine.running( )
+kind: lua
+group: Lua
+sub: coroutine
+syntax: coroutine.running()
+lead: The coroutine running now (nil outside one).
+status: unconfirmed
+]]
+--[[doc
+id: coroutine.wrap
+name: coroutine.wrap( )
+kind: lua
+group: Lua
+sub: coroutine
+syntax: coroutine.wrap(f)
+lead: A coroutine as a plain function: calling it resumes it, an error goes on as an error.
+status: unconfirmed
+]]
+--[[doc
+id: coroutine.isyieldable
+name: coroutine.isyieldable( )
+kind: lua
+group: Lua
+sub: coroutine
+syntax: coroutine.isyieldable()
+lead: true if the code running now may yield.
+status: unconfirmed
+]]
+--[[doc
+id: bit.band
+name: bit.band( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.band(a, b, ...)
+lead: Bitwise and. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.bor
+name: bit.bor( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.bor(a, b, ...)
+lead: Bitwise or. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.bxor
+name: bit.bxor( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.bxor(a, b, ...)
+lead: Bitwise exclusive or. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.bnot
+name: bit.bnot( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.bnot(a)
+lead: Every bit flipped. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.lshift
+name: bit.lshift( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.lshift(a, n)
+lead: Bits moved n places left. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.rshift
+name: bit.rshift( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.rshift(a, n)
+lead: Bits moved n places right, zeros come in. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.arshift
+name: bit.arshift( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.arshift(a, n)
+lead: Bits moved n places right, the sign stays. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.rol
+name: bit.rol( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.rol(a, n)
+lead: Bits turned n places left. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.ror
+name: bit.ror( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.ror(a, n)
+lead: Bits turned n places right. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.bswap
+name: bit.bswap( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.bswap(a)
+lead: The 4 bytes in reverse order. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.tobit
+name: bit.tobit( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.tobit(a)
+lead: The number as a 32-bit whole number, as bit's functions see it. Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]
+--[[doc
+id: bit.tohex
+name: bit.tohex( )
+kind: lua
+group: Lua
+sub: bit
+syntax: bit.tohex(a, n?)
+lead: The number as hex text with n digits (default 8; negative n: capital letters). Works on 32-bit whole numbers (LuaJIT's bit library).
+status: unconfirmed
+]]

@@ -123,7 +123,10 @@ final class DisplayData {
             if (hasHeight) all.add(x -> x.setHeight(height));
         }
         if (d.has("glow_color")) {
-            int color = Boolean.FALSE.equals(d.raw("glow_color")) ? -1 : d.whole("glow_color", 0, 0, 0xFFFFFF);
+            Object raw = d.raw("glow_color");
+            // a color value: its red, green and blue (an outline has no alpha)
+            int color = Boolean.FALSE.equals(raw) ? -1 : Fields.isColor(raw) ? Fields.argbOf((io.github.kupfermeister.lullaby.lua.Wire.Table) raw) & 0xFFFFFF
+                    : d.whole("glow_color", 0, 0, 0xFFFFFF);
             all.add(x -> x.setGlowColorOverride(color));
         }
 
@@ -212,11 +215,11 @@ final class DisplayData {
         out.put("shadow", map("radius", (double) d.getShadowRadius(), "strength", (double) d.getShadowStrength()));
         out.put("size", map("width", (double) d.getWidth(), "height", (double) d.getHeight()));
         int glow = d.getGlowColorOverride();
-        out.put("glow_color", glow == -1 ? Boolean.FALSE : (Object) glow);
+        out.put("glow_color", glow == -1 ? Boolean.FALSE : (Object) new Codecs.Argb(0xFF000000 | glow));
         if (d instanceof Display.TextDisplay x) {
             byte flags = x.getFlags();
             out.put("text", map("text", x.getText(), "line_width", x.getLineWidth(),
-                    "background", (double) (x.getBackgroundColor() & 0xFFFFFFFFL), "opacity", x.getTextOpacity() & 0xFF,
+                    "background", new Codecs.Argb(x.getBackgroundColor()), "opacity", x.getTextOpacity() & 0xFF,
                     "shadow", (flags & Display.TextDisplay.FLAG_SHADOW) != 0,
                     "see_through", (flags & Display.TextDisplay.FLAG_SEE_THROUGH) != 0,
                     "default_background", (flags & Display.TextDisplay.FLAG_USE_DEFAULT_BACKGROUND) != 0,

@@ -124,6 +124,23 @@ final class JavaFunctions {
             return 1;
         });
         add(lua, "dimension_id", L -> pushOrNil(L, Nms.dimensionId(string(L, 1))));
+        // the all_...( ) lists (values.lua)
+        add(lua, "registry_ids", L -> pushOrNil(L, Nms.registryIds(string(L, 1))));
+        add(lua, "sound_files", L -> {
+            LuaText.push(L, Nms.soundFiles());
+            return 1;
+        });
+        add(lua, "state_ids", L -> {
+            StringBuilder out = new StringBuilder();
+            for (int id : Nms.allStateIds()) out.append(id).append(' ');
+            L.push(out.toString());
+            return 1;
+        });
+        // color( ): vanilla's named text colors ("red=16733525 ..."), read once by values.lua
+        addFree(lua, "color_names", L -> {
+            L.push(Nms.colorNames());
+            return 1;
+        });
         // The raw Java door (config unlock.java): only called when unlocked, so when locked none of it exists.
         addFree(lua, "java_door", L -> {
             JavaDoor.fill(L, slots);

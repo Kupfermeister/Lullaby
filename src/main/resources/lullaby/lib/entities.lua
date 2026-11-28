@@ -79,7 +79,7 @@ local players = setmetatable({}, WEAK_VALUES)   -- uuid text -> player
 
 local PLAYER_META = {
 	__index = function(p, key)
-		if key == "uuid" or key == "string" then return player_uuid[p] end -- .string: player( ) reads it back
+		if key == "uuid" then return player_uuid[p] end
 		if key == "name" then return J.player_name(slot_of[p]) end
 		if key == "online" then return J.player_online(slot_of[p]) end
 		if key == "data" then return I.entity_data(p, true, 2) end
@@ -93,6 +93,7 @@ local PLAYER_META = {
 	__metatable = false,
 }
 I.object_meta.player = PLAYER_META
+I.text_forms[PLAYER_META] = function(p) return player_uuid[p] end -- tostring(p): the UUID, player( ) reads it back
 
 function I.player_by_uuid(uuid)
 	local p = players[uuid]
@@ -117,7 +118,6 @@ arg: name | text · player | Name or UUID (a player is returned as is).
 returns: player · nil
 is: entity
 field: uuid | text | The UUID, lowercase with dashes. Also while offline.
-field: string | text | The text form: the UUID. player(p.string) gives the player again (entity(p.string) too, while online).
 field: name | text · nil | The name; for an offline player the one the server last saw (nil if it never saw one).
 field: online | boolean | Whether the player is online now.
 field: inventory | inventory | The player's inventory as it is now (live), also offline (then it reads and changes the player file). player.inventory{ world = "arena" } gives the saved inventory of that world's inventory group (see register_world{ }); for the group the player is in now that is the live one.
@@ -157,7 +157,7 @@ local entities = setmetatable({}, WEAK_VALUES)  -- uuid text -> entity
 
 local ENTITY_META = {
 	__index = function(e, key)
-		if key == "uuid" or key == "string" then return entity_uuid[e] end -- .string: entity( ) reads it back
+		if key == "uuid" then return entity_uuid[e] end
 		if key == "data" then return I.entity_data(e, false, 2) end
 		if key == "blueprint" then return blueprint_of(e) end
 		return entity_field(e, key, "entity", ENTITY_HAS)
@@ -171,6 +171,7 @@ local ENTITY_META = {
 	__metatable = false,
 }
 I.object_meta.entity = ENTITY_META
+I.text_forms[ENTITY_META] = function(e) return entity_uuid[e] end -- tostring(e): the UUID, entity( ) reads it back
 
 -- Java hands an entity over as its UUID text plus a NEW slot holding it (ToLua.java): the slot keeps the very Java
 -- entity even while a spawn event runs, before vanilla can find it by UUID. An entity Lua already has keeps its own
@@ -207,10 +208,9 @@ lead: An entity by its UUID, if it is in a loaded chunk right now: a mob, an ite
 arg: uuid | text · entity | A UUID like "069a79f4-44e9-4726-a5be-fca90e38aaf5" (an entity or player is returned as is).
 returns: entity · player · nil
 field: uuid | text | The UUID, lowercase with dashes. Also when the entity is gone.
-field: string | text | The text form: the UUID, the same as uuid. entity(e.string) gives it again (a player too, while online).
 field: data | table | Saved data of this entity, a table that stays like server.data (it takes the same values, see server). It is kept inside the entity, so it goes where the entity goes (into other worlds too) and is gone with it when it dies or is removed. Only while the entity is loaded: when its chunk unloads, the table is saved into it and locked (any use is a red error that says why); read entity.data again when the entity is back. entity.data = { } starts over. A player's is kept in the player file, offline too: see player( ).
 set: data | entity.data = { } (a new table; only while loaded)
-field: blueprint | blueprint · nil | A copy of this entity as a blueprint: its type and every field modify_entity{ } changes (health, custom_name, display_data, ...), to make more like it with summon{ } or clientside_summon{ }. Fields Lullaby doesn't read yet (equipment, effects, other NBT) aren't in it. nil for players and gone entities.
+field: blueprint | blueprint · nil | A copy of this entity as a blueprint: its type and every field modify_entity{ } changes (health, custom_name, display_data, ...), to make more like it with summon{ } or clientside_summon{ }. Fields a blueprint doesn't hold (effects, the player-only ones, other NBT) aren't in it. nil for players and gone entities.
 field: type | text | The sort, as vanilla's id: "minecraft:zombie", "minecraft:item".
 field: alive | boolean | false once it is dead or gone (removed, in an unloaded chunk, offline).
 field: world | world | The world it is in.
@@ -248,6 +248,46 @@ field: exhaustion | number · nil | Player's hidden hunger counter: at 4 it take
 field: xp | number · nil | Player's XP points inside the current level (the green bar). nil if no player.
 field: xp_level | number · nil | Player's XP level (the green number). nil if no player.
 field: display_data | table · nil | Everything a display entity (text_display, item_display, block_display) shows, as one table: see display_data. Your own copy; nil for entities that are no display. modify_entity{ } changes it.
+field: eye_pos | vec3 | Where its eyes are (pos plus eye_height): where it looks from.
+field: eye_height | number | How high its eyes are above its feet, in blocks (changes when it sneaks, swims or sleeps).
+field: height | number | Its hitbox's height in blocks.
+field: width | number | Its hitbox's width in blocks.
+field: age | number | Ticks it has existed (vanilla's tickCount; starts at 0 again when its chunk loads).
+field: chunk | chunk | The chunk it is in.
+field: passengers | list of entity | What rides it, in order (the first steers); an empty list if nothing.
+field: scoreboard_tags | list of text | Its scoreboard tags (/tag), sorted. modify_entity{ } replaces them all.
+field: team | text · nil | The name of its scoreboard team (/team); nil if none.
+field: baby | boolean · nil | Whether it is a baby; nil for entities without health. modify_entity{ } changes it (mobs that have babies).
+field: sneaking | boolean | Whether it sneaks (for a player: holds shift).
+field: sprinting | boolean | Whether it sprints.
+field: swimming | boolean | Whether it swims (the lying swim pose under water).
+field: gliding | boolean · nil | Whether it flies with an elytra. nil for entities without health.
+field: sleeping | boolean · nil | Whether it lies in a bed. nil for entities without health.
+field: blocking | boolean · nil | Whether it holds up a shield that blocks right now. nil for entities without health.
+field: in_water | boolean | Whether it touches water.
+field: in_lava | boolean | Whether it touches lava.
+field: in_rain | boolean | Whether rain falls on it.
+field: equipment | table · nil | What it wears and holds, by vanilla's slot names: { mainhand = item_stack, offhand = , head = , chest = , legs = , feet = , body = (horse armor, wolf armor, ...), saddle = }; empty slots are left out. Your own copies. nil for entities without health. modify_entity{ } changes the slots given.
+field: effects | list of effect | Its potion effects; an empty list if none (also for entities without health). add_effect{ } and clear_effect{ } change them.
+field: attributes | table · nil | Every attribute it has, by id (movement_speed, max_health, ...; vanilla's own without minecraft:): { base = number, value = number after modifiers, default = the attribute's default, modifiers = { { id = text, amount = number, operation = "add_value" | "add_multiplied_base" | "add_multiplied_total" }, ... } }. A copy. modify_attribute{ } changes them. nil for entities without health.
+field: killer | entity · player · nil | Who gets the kill if it dies now (vanilla's kill credit: who hurt it last, for a while); nil if no one.
+field: last_damage | damage · nil | What hurt it last (for a while after the hit); nil if nothing.
+field: leash_holder | entity · player · nil | What holds its lead; nil if none.
+field: gamemode | text · nil | Player's game mode: "survival", "creative", "adventure" or "spectator". nil if no player. modify_entity{ } changes it (as /gamemode); clientside_modify_entity{ } shows another one to some players.
+field: flying | boolean · nil | Whether the player flies right now. nil if no player. modify_entity{ } changes it (only while can_fly).
+field: can_fly | boolean · nil | Whether the player may fly (double jump to start). nil if no player. modify_entity{ } changes it.
+field: fly_speed | number · nil | How fast the player flies (vanilla's default 0.05). nil if no player. modify_entity{ } changes it.
+field: op | boolean · nil | Whether the player is an operator. nil if no player.
+field: ping | number · nil | The player's ping in milliseconds, as the tab list shows it. nil if no player.
+field: locale | text · nil | The player's game language, like "en_us" or "de_de". nil if no player.
+field: client_brand | text · nil | What game the player uses, as it says itself: "vanilla", "fabric", ...; nil until it said so, or if no player.
+field: view_distance | number · nil | The render distance set in the player's game, in chunks (the server may send fewer). nil if no player.
+field: cursor_item | item_stack · nil | The item the player holds on the mouse in an open inventory; nil if none. modify_entity{ } changes it.
+field: held_slot | number · nil | The hotbar slot the player holds, 0 to 8. nil if no player. modify_entity{ } changes it.
+field: tab_name | text_component · nil | The player's name in the tab list; nil while it is the normal name. modify_entity{ } changes it.
+field: key_pressed | table · nil | The movement keys the player holds now, as their game last said: { forward, backward, left, right, jump, shift, sprint } each true or false (the same seven as the input event's player_input). nil if no player.
+field: shown_commands | list of text · nil | The commands the player's game is told about (chat suggestions and tab completion), by their first word; nil: all (default). modify_entity{ } changes it.
+field: allowed_commands | list of text · nil | The commands the player may run, by their first word; nil: all (default). Any other gets vanilla's own "Unknown or incomplete command" reply. modify_entity{ } changes it.
 note: A gone entity (dead, removed, in an unloaded chunk) reads nil everywhere except uuid and alive (false); it comes back by itself when its chunk loads again. Fields are read from the game each time: keep the value (local pos = entity.pos) when you need it twice. A name an entity doesn't have at all (entity.helth) is an error that lists the fields.
 example:
   local target = entity("069a79f4-44e9-4726-a5be-fca90e38aaf5")
@@ -326,6 +366,18 @@ arg: exhaustion? | number | Players only. The hidden hunger counter (at 4 it cos
 arg: xp? | number | Players only. XP points inside the current level, as /xp set ... points: kept between 0 and what the level needs.
 arg: xp_level? | number | Players only. The XP level, as /xp set ... levels.
 arg: display_data? | table | Display entities only (text_display, item_display, block_display). What it shows, how big, turned, lit, animated: see display_data. Only the entries given change.
+arg: baby? | boolean | Mobs that have babies only. true: a baby; false: grown up.
+arg: scoreboard_tags? | list of text | Its scoreboard tags, all at once (the old ones go): { "red_team", "boss" }. No spaces in a tag, at most 1024.
+arg: equipment? | table | Entities with health only. Slots to fill, by vanilla's names (mainhand, offhand, head, chest, legs, feet, body, saddle): an item_stack, item text ("diamond_helmet") or false to empty it. Slots not given stay.
+arg: gamemode? | text | Players only. "survival", "creative", "adventure" or "spectator", as /gamemode.
+arg: flying? | boolean | Players only. Starts or stops flying (only works while can_fly).
+arg: can_fly? | boolean | Players only. May fly (false also stops flying).
+arg: fly_speed? | number | Players only. Flying speed; vanilla's default 0.05.
+arg: cursor_item? | item_stack · text · false | Players only. The item on the mouse in an open inventory; false: none.
+arg: held_slot? | number | Players only. The hotbar slot they hold, 0 to 8.
+arg: tab_name? | text · text_component · false | Players only. Their name in everyone's tab list; false: the normal name.
+arg: shown_commands? | list of text · false | Players only. The only commands their game shows, by first word ({ "lobby", "spawn" }; a namespaced one as "minecraft:tp"); false: all again. Hiding is not blocking: see allowed_commands. Kept until they quit (a reload keeps it).
+arg: allowed_commands? | list of text · false | Players only. The only commands they may run, by first word; any other is stopped before it runs and answered with vanilla's own unknown-command error. false: all again. Kept until they quit (a reload keeps it).
 returns: boolean (false if the entity is gone)
 try: /lullaby run modify_entity{ entity = me, velocity = vec3(0, 1.5, 0), glowing = true }
 example:
@@ -518,7 +570,7 @@ syntax: blueprint{ type = text, health = number, glowing = boolean, display_data
 lead: An entity to make, as a value: its type and the same fields modify_entity{ } takes. Make it with summon{ } (a real entity) or clientside_summon{ } (only some players see it), as often as you like. Everything is checked here, so a wrong field shows on this line, not later. A blueprint can't be changed: blueprint{ from = b, glowing = true } makes a new one from b with glowing changed. entity.blueprint copies an existing entity (not players).
 arg: type | text | Needed (unless from is given). The entity id, as /summon takes it: "zombie", "minecraft:text_display". Players and the few kinds /summon can't make (fishing bobbers, ...) are refused.
 arg: from? | blueprint | Starts from this blueprint; the other fields given change it.
-arg: (fields)? | any | Any field of modify_entity{ } except target (a blueprint holds no other entities): max_health, health, absorption, velocity, custom_name, custom_name_visible, glowing, silent, gravity, invulnerable, persistent, visible, collidable, fire_time, freeze_time, fall_distance, no_damage_time, air, ai, aware, can_pickup_items, angry, left_handed, food, saturation, exhaustion, xp, xp_level, display_data. A field the type doesn't have is ignored.
+arg: (fields)? | any | Any field of modify_entity{ } except target (a blueprint holds no other entities) and the players-only ones that are about their own game (gamemode, flying, can_fly, fly_speed, cursor_item, held_slot, tab_name, shown_commands, allowed_commands): max_health, health, absorption, velocity, custom_name, custom_name_visible, glowing, silent, gravity, invulnerable, persistent, visible, collidable, fire_time, freeze_time, fall_distance, no_damage_time, air, ai, aware, can_pickup_items, angry, left_handed, food, saturation, exhaustion, xp, xp_level, display_data, baby, scoreboard_tags, equipment. A field the type doesn't have is ignored.
 returns: blueprint
 field: type | text | The full id: "minecraft:zombie".
 field: (fields) | any · nil | Each field as it was given (nil if not): bp.glowing, bp.display_data. Tables and item stacks you read are your own copies.
@@ -621,7 +673,7 @@ local client_uuid = setmetatable({}, WEAK_KEYS) -- client_entity -> uuid text
 
 local CLIENT_META = {
 	__index = function(c, key)
-		if key == "uuid" or key == "string" then return client_uuid[c] end
+		if key == "uuid" then return client_uuid[c] end
 		if key == "viewers" then
 			local list = {}
 			for uuid in gmatch(J.client_viewers(slot_of[c]), "[^\n]+") do list[#list + 1] = I.player_by_uuid(uuid) end
@@ -646,6 +698,7 @@ local CLIENT_META = {
 	__metatable = false,
 }
 I.object_meta.client_entity = CLIENT_META
+I.text_forms[CLIENT_META] = function(c) return client_uuid[c] end
 
 -- The viewers as slots (effects.lua's receivers: offline players and an empty list are fine). Errors at level 4:
 -- receivers <- viewers <- clientside_summon <- script (not a tail call, which would drop this level).
@@ -730,8 +783,8 @@ field: brightness | table · false | Its own light: { block = 0 to 15, sky = 0 t
 field: view_range | number | How far it is drawn, times the normal entity distance. Default 1.
 field: shadow | table | { radius = blocks, strength = 0 to 1 }. Default no shadow.
 field: size | table | { width = , height = } of its culling box: it isn't drawn when that box is off screen. 0 (default): never culled.
-field: glow_color | number · false | The color of its glowing outline (with glowing = true) as one RGB number: 0xFF0000 is red. false: the team color (default).
-field: text | table | Text displays: { text = text or text_component (what it shows, literal), line_width = pixels before a line breaks (default 200), background = ARGB number (0x40000000 is vanilla's see-through black; 0: none), opacity = 0 to 255 (255 default), shadow = boolean, see_through = boolean (seen through blocks), default_background = boolean (the chat's background), alignment = "center" | "left" | "right" }.
+field: glow_color | color · false | The color of its glowing outline (with glowing = true): color("red"), color("#ff8800"), or one RGB number (0xFF0000 is red); its alpha is ignored. Reads back as a color. false: the team color (default).
+field: text | table | Text displays: { text = text or text_component (what it shows, literal), line_width = pixels before a line breaks (default 200), background = color or ARGB number (color("#00000040") or 0x40000000 is vanilla's see-through black; 0: none; reads back as a color), opacity = 0 to 255 (255 default), shadow = boolean, see_through = boolean (seen through blocks), default_background = boolean (the chat's background), alignment = "center" | "left" | "right" }.
 field: item | table | Item displays: { item = item_stack or item text ("diamond_sword[damage=5]"), display = how it is held: "none" (default), "thirdperson_lefthand", "thirdperson_righthand", "firstperson_lefthand", "firstperson_righthand", "head", "gui", "ground", "fixed" }.
 field: block_state | block_state · text | Block displays: the block it shows ("oak_stairs[facing=east]").
 example:
@@ -749,7 +802,7 @@ example:
     view_range        = 1.5,
     shadow            = { radius = 0.5, strength = 1 },
     size              = { width = 0, height = 0 },
-    glow_color        = 0xFF00FF,
+    glow_color        = color("#ff00ff"),
     text = {
       text = { text = "Hello", color = "gold", bold = true },
       line_width = 200, background = 0x40000000, opacity = 255,
@@ -857,8 +910,12 @@ local TREE_VALUES = {
 	vec3 = function(t) return I.new_vec3(t[1], t[2], t[3]) end,
 	quaternion = function(t) return I.new_quaternion(t[1], t[2], t[3], t[4]) end,
 	block_state = function(t) return I.block_state_by_id(t[1]) end,
+	color = function(t) return I.new_color(t[1]) end,
+	block = function(t) return I.block_at(t[1], t[2], t[3], t[4]) end,
 	item_stack = function(t) return I.new_item(t[1]) end,
 	text_component = function(t) return I.as_component(t[1]) end,
+	entity = function(t) return nested_entity(t[1], t[2]) end,
+	effect = function(t) return I.new_effect(t[1], t[2], t[3], t[4], t[5], t[6]) end,
 }
 local function tree(t)
 	for key, value in raw_next, t do
@@ -897,4 +954,136 @@ function I.from_java(kind, a, b, c, d, f, g, h, i)
 		return I.new_damage(a, nested_entity(b, c), nested_entity(d, f), g and I.new_vec3(g, h, i) or nil)
 	end
 	return nil
+end
+
+--[[doc
+name: add_effect{ }
+kind: doing
+group: Entities
+words: potion effect give buff speed strength poison regeneration invisibility
+syntax: add_effect{ entity = entity | player, effect = text, amplifier = number, duration = seconds, ambient = boolean, particles = boolean, icon = boolean } → boolean
+lead: Gives an entity a potion effect, as /effect give, with every setting vanilla's effects have. A stronger effect of the same kind already there stays (as in vanilla).
+arg: entity | entity · player | Who gets it (entities with health only).
+arg: effect | text | The effect's id: "speed", "minecraft:poison", ...
+arg: amplifier? | number | The level minus 1, as /effect: 0 is Speed I (default), 1 Speed II, up to 255.
+arg: duration? | number | Seconds (2.5 works; 20 ticks a second). math.huge: forever. Default 30, as /effect.
+arg: ambient? | boolean | true: fainter particles, as from a beacon. Default false.
+arg: particles? | boolean | false: no particles. Default true.
+arg: icon? | boolean | false: no icon in the top right. Default true.
+returns: boolean (false if the entity is gone, has no health, is immune, or has a stronger one)
+try: /lullaby run add_effect{ entity = me, effect = "speed", amplifier = 1, duration = 10 }
+example: add_effect{
+      entity = p,
+      effect = "night_vision",
+      duration = math.huge,
+      particles = false,
+      icon = false,
+  }
+expert: Thread | main thread, like every script
+expert: Cost | 5–20 µs (guess, not measured)
+expert: Under the hood | vanilla's LivingEntity.addEffect with a MobEffectInstance (Paper's EntityPotionEffectEvent fires, cause PLUGIN)
+expert: Can fail | an unknown effect (with close names), a negative duration, an amplifier outside 0 to 255, an unknown field
+expert: Reload | effects stay
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.add_effect(a)
+	return J.effect_add(I.wire(entity_action("add_effect", a, "add_effect{ entity = p, effect = \"speed\" }")))
+end
+
+--[[doc
+name: clear_effect{ }
+kind: doing
+group: Entities
+words: potion effect remove clear milk cure
+syntax: clear_effect{ entity = entity | player, effect = text } → boolean
+lead: Takes a potion effect away, as /effect clear. Without effect every effect goes.
+arg: entity | entity · player | From whom.
+arg: effect? | text | The effect's id ("poison"); missing: all of them.
+returns: boolean (false if there was nothing to take)
+try: /lullaby run clear_effect{ entity = me }
+expert: Thread | main thread, like every script
+expert: Cost | 3–15 µs (guess, not measured)
+expert: Under the hood | vanilla's removeEffect / removeAllEffects (cause PLUGIN)
+expert: Can fail | an unknown effect (with close names), an unknown field
+expert: Reload | nothing to undo
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.clear_effect(a)
+	return J.effect_clear(I.wire(entity_action("clear_effect", a, "clear_effect{ entity = p, effect = \"poison\" }")))
+end
+
+--[[doc
+name: modify_attribute{ }
+kind: doing
+group: Entities
+words: attribute speed movement scale size jump strength attack damage armor gravity reach modifier base
+syntax: modify_attribute{ entity = entity | player, attribute = text, base = number, add_modifier = table | { table, ... }, remove_modifier = text | { text, ... } } → boolean
+lead: Changes one attribute of an entity, as /attribute: its base value, and modifiers that add to it. entity.attributes reads them back. Modifiers added here are kept with the entity (saved) until remove_modifier takes them away; adding one with an id it already has replaces that one.
+arg: entity | entity · player | Whose (entities with health only).
+arg: attribute | text | The attribute's id: "movement_speed", "scale", "jump_strength", "attack_damage", "gravity", ...
+arg: base? | number | The new base value (vanilla keeps it inside the attribute's range).
+arg: add_modifier? | table · list of table | { id = "my:boost" (any id of your own), amount = number, operation = "add_value" (default) | "add_multiplied_base" | "add_multiplied_total" }, or a list of them.
+arg: remove_modifier? | text · list of text | The id of a modifier to take away, or a list of ids.
+returns: boolean (false if the entity is gone or doesn't have that attribute)
+try: /lullaby run modify_attribute{ entity = me, attribute = "scale", base = 2 }
+example: -- 50% faster while holding a feather
+  modify_attribute{
+      entity = p,
+      attribute = "movement_speed",
+      add_modifier = {
+          id = "myserver:feather",
+          amount = 0.5,
+          operation = "add_multiplied_base",
+      },
+  }
+  -- and back
+  modify_attribute{ entity = p, attribute = "movement_speed", remove_modifier = "myserver:feather" }
+expert: Thread | main thread, like every script
+expert: Cost | 3–15 µs (guess, not measured)
+expert: Under the hood | vanilla's AttributeInstance: setBaseValue, addOrReplacePermanentModifier, removeModifier; the game gets the change the way vanilla sends it
+expert: Can fail | an unknown attribute (with close names), nothing to change, a modifier without id or amount, an unknown operation (the error lists them), an unknown field
+expert: Reload | changes stay
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.modify_attribute(a)
+	return J.attribute_modify(I.wire(entity_action("modify_attribute", a,
+		"modify_attribute{ entity = p, attribute = \"scale\", base = 2 }")))
+end
+
+--[[doc
+name: clientside_modify_entity{ }
+kind: doing
+group: Entities
+words: fake packet client per-player only glow outline name gamemode creative fly invisible hide show viewer
+syntax: clientside_modify_entity{ entity = entity | player | client_entity, player = player | players = { player, ... }, ...fields } → boolean
+lead: Changes how an entity looks to some players only: their games are told another value, the server's entity stays as it is. The same field names as modify_entity{ }, for what players' games show. A player can be shown to themselves too: gamemode = "creative" makes their own game act as in creative (and their tab list shows it) while the server still runs survival. Works on client_entity too (only the players given see the change).
+arg: entity | entity · player · client_entity | What to change.
+arg: player / players | player · list of player | Who sees the change. Exactly one of the two; offline players are skipped.
+arg: (fields)? | any | Shown through the entity's data: custom_name, custom_name_visible, glowing, silent, gravity, visible, fire_time (burning or not), freeze_time, air, health, absorption, left_handed, display_data, baby. Players: gamemode (their own game and everyone's tab list), flying, can_fly, fly_speed (only when that player is a viewer: their own game), tab_name (the viewers' tab list). Any other field is an error (the games don't get it, or only the server uses it).
+returns: boolean (false if the entity is gone)
+note: The server sends its own value again whenever it changes on the server: glowing, visible, burning, sneaking and sprinting are one value in vanilla, so a sneak sends the real glowing too; health is sent whenever the entity is hurt. A faked gamemode or flying is only what the player's game believes: the server still checks everything with the real one (creative inventory picks vanish, flying is pulled back). Send it again where needed, for example in an event.
+try: /lullaby run clientside_modify_entity{ entity = me, player = me, glowing = true, gamemode = "creative" }
+example: -- teammates see each other glow
+  for _, a in ipairs(team) do
+    clientside_modify_entity{
+        entity = a,
+        players = team,
+        glowing = true,
+    }
+  end
+expert: Thread | main thread, like every script
+expert: Cost | 20–100 µs: a copy of the entity is made (a player copy costs more; guess, not measured)
+expert: Under the hood | a copy of the entity (a new one of its type, or a player object without a connection, never in a world) takes the entity's current data, modify_entity{ }'s own code changes the copy, and only what changed goes to the viewers as vanilla's entity data packet with the real entity's number; gamemode: vanilla's game event packet and the tab list's update; flying, can_fly, fly_speed: the player's abilities packet; tab_name: the tab list's display name
+expert: Can fail | a field it can't show (the error lists the ones it can), nothing to change, a value of the wrong kind, an unknown field
+expert: Reload | what the viewers' games were told stays until the server sends the real value
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.clientside_modify_entity(a)
+	local t = entity_action("clientside_modify_entity", a, "clientside_modify_entity{ entity = p, player = me, glowing = true }")
+	t.player, t.players = I.receivers(a, "clientside_modify_entity{}")
+	return J.client_modify(I.wire(t))
 end

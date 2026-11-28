@@ -67,12 +67,12 @@ text:
   Make `scripts/hello.lua`:
   ```
   -- /hello greets whoever types it
-  command{ "hello", function(context)
+  register_command{ "hello", function(context)
     message{ player = context.player, text = "Hello, " .. context.player.name .. "!" }
   end }
   ```
   Type `/lullaby reload` (green: loaded; red: an error), then `/hello`.
-  - `command{ "hello", function(context) ... end }` adds /hello; the function runs each time someone types it. `context.player` is who typed it.
+  - `register_command{ "hello", function(context) ... end }` adds /hello; the function runs each time someone types it. `context.player` is who typed it.
   - `message{ player = ..., text = ... }` sends a chat message.
   The file's top level runs once while loading; functions inside run later, when something happens. Every symbol here (`--`, `..`, `function`, `end`) is explained on the next page.
 
@@ -184,7 +184,7 @@ text:
   print "hi"                         -- one text or one table: no ( ) needed
   ```
   - Missing arguments are `nil`, extra ones are dropped.
-  - A function is a value: `on{ }`, `command{ }` and `run{ }` take one, usually written right there as `function(event) ... end`.
+  - A function is a value: `on{ }`, `register_command{ }` and `run{ }` take one, usually written right there as `function(event) ... end`.
   - A function inside another still sees that one's local variables later.
 
   ## Basic functions
@@ -200,6 +200,7 @@ text:
   - `setmetatable(list, metatable)`, `getmetatable(list)`: change how a table acts (own classes, operators); most scripts never need it.
   - `rawget(list, key)`, `rawset(list, key, value)`, `rawequal(first, second)`: like `list[key]` and `==`, skipping the metatable.
   - `_VERSION`: the text "Lua 5.1".
+  - `_G`: the table of this file's globals: `_G.coins` is the global `coins`, `_G["my name"]` one with any name. Each script file has its own.
 
   ## string: text
   All can be written `text:name(...)` too. Positions count from 1, negative ones from the end.
@@ -224,14 +225,30 @@ text:
   ## math
   - `math.random()` 0 to 1 · `math.random(6)` 1 to 6 · `math.random(5, 10)` 5 to 10 · `math.randomseed(number)` fixed order
   - `math.floor` down, `math.ceil` up; round with `math.floor(x + 0.5)`
-  - `math.abs`, `math.min(...)`, `math.max(...)`, `math.sqrt`, `math.pow(number, power)`, `math.fmod(number, divisor)`, `math.modf(number)` (whole part and rest)
-  - `math.sin`, `math.cos`, `math.tan`, `math.asin`, `math.acos`, `math.atan`, `math.atan2(y, x)`, `math.sinh`, `math.cosh`, `math.tanh`: in radians; `math.rad(degrees)`, `math.deg(radians)` convert.
-  - `math.exp`, `math.log(number)` (natural), `math.log10`, `math.frexp`, `math.ldexp`
-  - `math.pi` 3.14159…, `math.huge` bigger than any number
+  - `math.abs(-3)` 3, without minus · `math.min(...)` the smallest, `math.max(...)` the biggest · `math.sqrt(9)` square root, 3
+  - `math.pow(number, power)` the same as `number ^ power` · `math.fmod(7, 3)` the rest, 1 (like `%`, but keeps the sign of the first number: `math.fmod(-7, 3)` is -1, `-7 % 3` is 2) · `math.modf(3.7)` whole part and rest: 3, 0.7
+  - `math.sin`, `math.cos`, `math.tan`: of an angle in radians · `math.asin`, `math.acos`, `math.atan`: back to the angle · `math.atan2(y, x)`: the angle of the direction x, y, right for every quarter (use it for directions) · `math.sinh`, `math.cosh`, `math.tanh`: the hyperbolic ones, rarely needed
+  - `math.rad(180)` degrees to radians (3.14159…) · `math.deg(math.pi)` radians to degrees (180)
+  - `math.exp(x)` e to the power x · `math.log(number)` the natural log (back from exp) · `math.log10(1000)` the log to base 10: 3
+  - `math.frexp(number)` splits it into m and e with number = m · 2^e (m from 0.5 to below 1) · `math.ldexp(m, e)` puts them back together: m · 2^e
+  - `math.pi` 3.14159… · `math.huge` bigger than any number (`-math.huge` smaller than any)
 
-  ## coroutine and bit
-  - `coroutine.create`, `resume`, `yield`, `status`, `wrap`, `running`, `isyieldable`: functions that pause and go on. In Lullaby, [wait( )](#wait) and [run{ }](#run) are simpler.
-  - `bit.band`, `bor`, `bxor`, `bnot`, `lshift`, `rshift`, `arshift`, `rol`, `ror`, `bswap`, `tobit`, `tohex`: work on the bits of whole numbers.
+  ## coroutine: functions that pause
+  In Lullaby, [wait( )](#wait) and [run{ }](#run) are simpler; these are for building your own.
+  - `coroutine.create(func)`: a paused copy of func to run step by step (a "coroutine").
+  - `coroutine.resume(co, ...)`: runs it until it pauses or ends; gives true and what it handed out, or false and the error. A stop (stop{ }, script_time_limit) is passed on, not caught.
+  - `coroutine.yield(...)`: inside it: pause here and hand these values out; the next resume goes on from here.
+  - `coroutine.status(co)`: "suspended" (paused or not started), "running", "normal" (it resumed another one) or "dead" (ended).
+  - `coroutine.wrap(func)`: like create, but gives a function that resumes it at each call (errors are passed on).
+  - `coroutine.running()`: the coroutine running right now; every Lullaby handler and task is one.
+  - `coroutine.isyieldable()`: true where yield is allowed.
+
+  ## bit: the bits of whole numbers
+  Each works on 32-bit whole numbers and gives one back.
+  - `bit.band(a, b)` bits set in both · `bit.bor(a, b)` set in one or both · `bit.bxor(a, b)` set in exactly one · `bit.bnot(a)` every bit flipped
+  - `bit.lshift(a, n)` moved n bits left (times 2 each) · `bit.rshift(a, n)` moved right, filling with 0 · `bit.arshift(a, n)` moved right, keeping the sign
+  - `bit.rol(a, n)`, `bit.ror(a, n)`: turned left or right, the bits falling out come back on the other side
+  - `bit.bswap(a)` the four bytes in reverse order · `bit.tobit(number)` the number as such a 32-bit value · `bit.tohex(255)` as hex text: "000000ff" (`bit.tohex(255, 2)`: "ff")
 
   ## Locked
   For safety these don't exist in scripts; each can be unlocked in `config.lua` under `unlock`:
@@ -301,7 +318,7 @@ words: command commands arguments args permission branches sub subcommand player
 lead: Arguments, permissions and sub commands; Lullaby checks every value before your code runs.
 text:
   ```
-  command{ "dice", function(context)
+  register_command{ "dice", function(context)
     local sides = context.args.sides or 6
     message{ player = context.player, text = "You rolled " .. math.random(1, sides) }
   end, args = { { name = "sides", type = "integer", min = 2, max = 100, optional = true } },
@@ -311,7 +328,7 @@ text:
   - `optional = true` (only at the end), `suggest = { ... }` for tab completion.
   - `branches = { buy = { function(context) ... end, args = { ... } } }` makes `/shop buy ...`.
   - `context.player` is nil in the console.
-  Everything else: [command{ }](#command).
+  Everything else: [register_command{ }](#command).
 status: unconfirmed
 ]]
 
@@ -331,7 +348,7 @@ text:
       wait(1)                            -- 1 second; also "10t", "2s", "5m"
     end
   end
-  command{ "go", function(context) run{ countdown, args = { context.player }, id = context.player } end }
+  register_command{ "go", function(context) run{ countdown, args = { context.player }, id = context.player } end }
 
   run{ function()                        -- every 2 seconds, forever
     while true do
@@ -399,7 +416,7 @@ text:
     tell_all(best and (best.name .. " wins with " .. most) or "Nobody got a zombie")
   end
 
-  command{ "hunt", function(context)
+  register_command{ "hunt", function(context)
     if not running then run{ round, final = function() running = false end } end
   end, permission = "hunt.start" }
 
@@ -436,7 +453,7 @@ text:
     end
   end
 
-  command{ "newround", function(context) new_round() end, permission = "arena.admin" }
+  register_command{ "newround", function(context) new_round() end, permission = "arena.admin" }
   ```
   - `delete_world{ }` sends the players in the old arena to the main spawn first, then they come over to the new one.
   - Several arenas at once: name the copies `"arena_1"`, `"arena_2"`, ...

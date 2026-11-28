@@ -181,7 +181,47 @@ public final class Nms {
     }
 
     /** A vanilla copy of a Bukkit or vanilla item stack, for a new item stack slot; null for anything else. */
-    public static Object vanillaItem(Object o) {
+/** Vanilla's named text colors and their RGB, "black=0 dark_blue=170 ..." (TextColor of each ChatFormatting color: the names /tellraw takes). */
+    public static String colorNames() {
+        java.util.StringJoiner out = new java.util.StringJoiner(" ");
+        for (net.minecraft.ChatFormatting c : net.minecraft.ChatFormatting.values()) {
+            net.minecraft.network.chat.TextColor t = net.minecraft.network.chat.TextColor.fromLegacyFormat(c);
+            if (t != null) out.add(t.serialize() + "=" + t.getValue()); // null: a style (bold, ...), no color
+        }
+        return out.toString();
+    }
+
+    /**
+     * Every id in one of the game's registries, sorted, one per line: the registry by its own id ("block",
+     * "worldgen/biome", "enchantment", ...), the server's (so data packs' entries are in it). null if there is no such
+     * registry. For the all_...( ) lists.
+     */
+    public static String registryIds(String registry) {
+        var key = net.minecraft.resources.ResourceKey.createRegistryKey(Identifier.withDefaultNamespace(registry));
+        var lookup = server().registryAccess().lookup(key);
+        if (lookup.isEmpty()) return null;
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        for (var id : ((net.minecraft.core.Registry<?>) lookup.get()).keySet()) ids.add(id.toString());
+        java.util.Collections.sort(ids);
+        return String.join("\n", ids);
+    }
+
+    /** Every block state's number (vanilla's Block.getId), in vanilla's order. */
+    public static int[] allStateIds() {
+        int[] out = new int[Block.BLOCK_STATE_REGISTRY.size()];
+        int i = 0;
+        for (var state : Block.BLOCK_STATE_REGISTRY) out[i++] = Block.getId(state);
+        return out;
+    }
+
+    /** Every sound file the game can play (precise_sound{ }'s file names), sorted, one per line. */
+    public static String soundFiles() {
+        java.util.List<String> files = new java.util.ArrayList<>(SoundSeeds.allUses().keySet());
+        java.util.Collections.sort(files);
+        return String.join("\n", files);
+    }
+
+        public static Object vanillaItem(Object o) {
         if (o instanceof org.bukkit.inventory.ItemStack bukkit)
             return org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(bukkit);
         if (o instanceof net.minecraft.world.item.ItemStack stack) return stack.copy();

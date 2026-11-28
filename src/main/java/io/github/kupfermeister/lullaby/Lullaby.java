@@ -96,6 +96,7 @@ public final class Lullaby extends JavaPlugin {
         // scripts load, because the config (read by the library) sets their limits and LullaBlend's port.
         BlockEngine.start(this);
         LullaBlend.start(this);
+        io.github.kupfermeister.lullaby.nms.PlayerCommands.start(this); // shown_commands, allowed_commands
         getServer().getPluginManager().registerEvents(new org.bukkit.event.Listener() {
             @org.bukkit.event.EventHandler
             public void join(org.bukkit.event.player.PlayerJoinEvent e) {

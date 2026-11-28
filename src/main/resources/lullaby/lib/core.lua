@@ -173,6 +173,9 @@ I.is_int64 = is_int64
 I.kind_by_meta = {}
 local kind_by_meta = I.kind_by_meta
 I.value_fields = {} -- value type name -> its field names in order (values.lua value_type; data.lua saves by them)
+-- Object kind -> its text form for tostring( ) (metatable -> function(value)): the text its maker reads back. Set
+-- by each library file for its kinds; a kind without one gives its __tostring description.
+I.text_forms = {}
 local debug_getmetatable = debug.getmetatable
 I.debug_getmetatable = debug_getmetatable
 
@@ -256,8 +259,7 @@ function I.number_text(n)
 end
 
 -- Any value as text for print and error messages: exact numbers, 64-bit numbers without "LL", everything else as
--- Lua's tostring (__tostring). Scripts have no tostring (jft 2026-11-28: objects have .string, the form their maker
--- reads back; text from numbers comes from `..`).
+-- Lua's tostring (__tostring). Scripts' tostring (jft 2026-11-29: it replaces .string) is lib.tostring below.
 local lua_tostring = tostring
 function I.to_text(value)
 	local t = type(value)
@@ -363,7 +365,7 @@ function I.std_copies(env)
 		for key, value in pairs(original) do copy[key] = value end
 		env[name] = copy
 	end
-	env.coroutine.resume = script_resume
+	env.coroutine.resume = I.script_resume -- set below; a plain script_resume here was still nil (no resume for scripts)
 end
 
 -- Builds `lib` (what scripts see) from the safe standard functions plus unlocked libraries, then removes the
@@ -386,6 +388,7 @@ end
 local function script_pcall(f, ...) return pass_stops(raw_pcall(f, ...)) end
 local function script_xpcall(f, handler, ...) return pass_stops(raw_xpcall(f, handler, ...)) end
 local function script_resume(co, ...) return pass_stops(raw_resume(co, ...)) end
+I.script_resume = script_resume
 
 local function build_sandbox(unlock)
 	lib.pcall, lib.xpcall = script_pcall, script_xpcall
@@ -397,9 +400,10 @@ local function build_sandbox(unlock)
 	debug_getmetatable("").__metatable = false
 --[[doc
 id: pairs
+sub: Basic functions
 name: pairs( ) and next( )
 kind: reading
-group: Values
+group: Lua
 words: loop iterate table fields
 syntax: for key, value in pairs(table) do ... end
 lead: Lua's pairs and next, made to also work on item stacks: those load every part first. On other tables they work exactly like Lua's.
@@ -414,9 +418,10 @@ status: unconfirmed
 ]]
 --[[doc
 id: print
+sub: Basic functions
 name: print( )
 kind: reading
-group: Values
+group: Lua
 words: log console debug output
 syntax: print( ... )
 lead: Writes the values to the server console, separated by tabs. Numbers are written exactly: 1297632424.123456 stays 1297632424.123456 (.. and Lua would write 1297632424.1235).
@@ -432,9 +437,10 @@ status: unconfirmed
 ]]
 --[[doc
 id: pcall
+sub: Basic functions
 name: pcall( ) and xpcall( )
 kind: reading
-group: Values
+group: Lua
 words: try catch error protected
 syntax: local success, result = pcall( func, ... )
 lead: Lua's pcall and xpcall: run func and catch its errors. A stop is never caught: stop{ } of the running task and the config's script_time_limit still end the task (coroutine.resume passes them on too).
@@ -451,6 +457,38 @@ status: unconfirmed
 ]]
 	lib.pairs, lib.next = I.pairs, I.next -- Lullaby's own (lazy.lua): they load lazy values first
 	lib.load, lib.loadstring = script_load, script_load
+--[[doc
+id: tostring
+sub: Basic functions
+name: tostring( )
+kind: reading
+group: Lua
+words: text string convert form uuid
+syntax: tostring( value )
+lead: Any value as text. A Lullaby object gives the text its maker reads back: tostring(p) is the player's UUID and player(tostring(p)) gives the player again; a vec3 "1 64 -3", a location "0.5 64 0.5 90 0 minecraft:overworld", a world its id, a block_state and an item_stack vanilla's text (an item adds its count unless 1), a text_component vanilla's JSON (text_component{ raw = } reads it). Numbers are exact (tostring(0.1 + 0.2) is "0.30000000000000004"). Objects without such a text (block, chunk, task, ...) give a short description.
+arg: value | any | Anything.
+returns: text
+example: local saved = tostring(p.location)
+  -- later
+  teleport{
+      entity = p,
+      location = location(saved),
+  }
+try: /lullaby run print(tostring(me), tostring(me.location))
+expert: Thread | main thread, like every script
+expert: Cost | plain Lua for values; a block_state, item_stack or text_component asks Java once, 1–20 µs (guess, not measured)
+expert: Under the hood | the object's text form (I.text_forms in core.lua, one per object kind), else Lua's tostring with exact numbers
+expert: Can fail | never
+expert: Reload | nothing to undo
+expert: Time limit | checked only where it asks Java
+status: unconfirmed
+]]
+	lib.tostring = function(value)
+		local meta = debug_getmetatable(value)
+		local form = meta and I.text_forms[meta]
+		if form then return form(value) end
+		return I.to_text(value)
+	end
 	lib.print = function(...)
 		local parts = {}
 		for i = 1, select("#", ...) do parts[i] = I.to_text((select(i, ...))) end

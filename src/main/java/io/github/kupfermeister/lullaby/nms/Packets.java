@@ -2,6 +2,12 @@ package io.github.kupfermeister.lullaby.nms;
 
 import io.github.kupfermeister.lullaby.lua.Wire;
 import java.util.ArrayList;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundClearTitlesPacket;
+import net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
+import net.minecraft.network.protocol.game.ClientboundSetTitlesAnimationPacket;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -216,6 +222,53 @@ public final class Packets {
         List<ServerPlayer> to = receivers(a, slots);
         a.done();
         send(to, List.of(new ClientboundStopSoundPacket(id, source)));
+    }
+
+    /**
+     * title{ player(s), title = , subtitle = , fade_in = , stay = , fade_out = , clear = , reset = }: as vanilla's
+     * /title, in one bundle: clear or reset first, then the times (only if one was given; a missing one takes
+     * vanilla's default: 10, 70, 20 ticks), then the subtitle, then the title (the game shows a subtitle only with the
+     * title that comes after it).
+     */
+    public static void title(Object wire, IntFunction<Object> slots) {
+        Fields a = new Fields("title{}", wire);
+        List<Packet<? super ClientGamePacketListener>> packets = new ArrayList<>();
+        boolean reset = a.bool("reset", false), clear = a.bool("clear", false);
+        if (reset || clear) packets.add(new ClientboundClearTitlesPacket(reset));
+        if (a.has("fade_in") || a.has("stay") || a.has("fade_out")) {
+            packets.add(new ClientboundSetTitlesAnimationPacket(a.whole("fade_in", 10, 0, Integer.MAX_VALUE),
+                    a.whole("stay", 70, 0, Integer.MAX_VALUE), a.whole("fade_out", 20, 0, Integer.MAX_VALUE)));
+        }
+        if (a.has("subtitle")) packets.add(new ClientboundSetSubtitleTextPacket(orEmpty(Entities.text(a, "subtitle", slots))));
+        if (a.has("title")) packets.add(new ClientboundSetTitleTextPacket(orEmpty(Entities.text(a, "title", slots))));
+        List<ServerPlayer> to = receivers(a, slots);
+        a.done();
+        // FORMAT: title{} with nothing to show or do
+        if (packets.isEmpty()) throw new IllegalArgumentException("title{}: nothing to do (give title, subtitle, fade_in, stay, fade_out, clear or reset)");
+        send(to, packets);
+    }
+
+    /** actionbar{ player(s), text = }: the text above the hotbar (the game keeps it about 3 seconds; vanilla has no other setting). */
+    public static void actionbar(Object wire, IntFunction<Object> slots) {
+        Fields a = new Fields("actionbar{}", wire);
+        a.required("text", "text or a text_component");
+        Component text = orEmpty(Entities.text(a, "text", slots));
+        List<ServerPlayer> to = receivers(a, slots);
+        a.done();
+        send(to, List.of(new ClientboundSetActionBarTextPacket(text)));
+    }
+
+    /** kick{ player(s), reason = }: as vanilla's /kick (without a reason: vanilla's "Kicked by an operator"). */
+    public static void kick(Object wire, IntFunction<Object> slots) {
+        Fields a = new Fields("kick{}", wire);
+        Component reason = a.has("reason") ? orEmpty(Entities.text(a, "reason", slots)) : Component.translatable("multiplayer.disconnect.kicked");
+        List<ServerPlayer> to = receivers(a, slots);
+        a.done();
+        for (ServerPlayer p : to) p.connection.disconnect(reason);
+    }
+
+    private static Component orEmpty(Component c) {
+        return c == null ? Component.empty() : c;
     }
 
     /** "entity.player.levelup" (a registered sound by its registry entry; any other id inline, as /playsound) or

@@ -58,14 +58,20 @@ public final class Entities {
     /**
      * The fields scripts read (e.pos, ...), owned here: the library reads the names once at startup
      * ({@link #fieldList}) and asks for a field by its number, never by name. The entity's doc block in entities.lua
-     * describes each one; the docs build checks that both name the same fields. STRING (the text form: the UUID), DATA
-     * (saved data) and BLUEPRINT (a copy of the changeable fields, made from the other fields) are answered by the
-     * library and never read here; they are listed so the field list stays in one place.
+     * describes each one; the docs build checks that both name the same fields. DATA (saved data) and BLUEPRINT (a
+     * copy of the changeable fields, made from the other fields) are answered by the library and never read here; they
+     * are listed so the field list stays in one place. The player-only fields (food, gamemode, ...) read nil on other
+     * entities.
      */
-    enum Field { UUID, STRING, DATA, BLUEPRINT, TYPE, ALIVE, WORLD, POS, LOCATION, VELOCITY, ON_GROUND, HEALTH, MAX_HEALTH, ABSORPTION,
+    enum Field { UUID, DATA, BLUEPRINT, TYPE, ALIVE, WORLD, POS, LOCATION, VELOCITY, ON_GROUND, HEALTH, MAX_HEALTH, ABSORPTION,
         CUSTOM_NAME, CUSTOM_NAME_VISIBLE, VEHICLE, GLOWING, SILENT, GRAVITY, INVULNERABLE, PERSISTENT, VISIBLE, COLLIDABLE,
         FIRE_TIME, FREEZE_TIME, FALL_DISTANCE, NO_DAMAGE_TIME, AIR, AI, AWARE, TARGET, CAN_PICKUP_ITEMS, ANGRY, LEFT_HANDED,
-        FOOD, SATURATION, EXHAUSTION, XP, XP_LEVEL, DISPLAY_DATA }
+        FOOD, SATURATION, EXHAUSTION, XP, XP_LEVEL, DISPLAY_DATA,
+        EYE_POS, EYE_HEIGHT, HEIGHT, WIDTH, AGE, CHUNK, PASSENGERS, SCOREBOARD_TAGS, TEAM, BABY, SNEAKING, SPRINTING,
+        SWIMMING, GLIDING, SLEEPING, BLOCKING, IN_WATER, IN_LAVA, IN_RAIN, EQUIPMENT, EFFECTS, ATTRIBUTES, KILLER,
+        LAST_DAMAGE, LEASH_HOLDER,
+        GAMEMODE, FLYING, CAN_FLY, FLY_SPEED, OP, PING, LOCALE, CLIENT_BRAND, VIEW_DISTANCE, CURSOR_ITEM, HELD_SLOT,
+        TAB_NAME, KEY_PRESSED, SHOWN_COMMANDS, ALLOWED_COMMANDS }
 
     private static final Field[] FIELDS = Field.values();
 
@@ -250,6 +256,103 @@ public final class Entities {
             Runnable change = DisplayData.prepare(a, f, e, slots);
             if (change == null) throw SKIP;
             return change;
+        } },
+        BABY { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            boolean on = a.bool(f, false);
+            Mob m = mob(e);
+            return () -> m.setBaby(on); // vanilla's own: a kind without babies ignores it
+        } },
+        SCOREBOARD_TAGS { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            List<String> tags = new ArrayList<>();
+            for (Object t : a.list(f)) {
+                // FORMAT: a scoreboard tag that is no text
+                if (!(t instanceof String s) || s.isEmpty() || s.contains(" ")) throw a.wrong(f, "a list of texts without spaces", t);
+                tags.add(s);
+            }
+            // FORMAT: more tags than vanilla keeps
+            if (tags.size() > 1024) throw a.wrong(f, "at most 1024 tags (vanilla's limit)", tags.size() + " tags");
+            return () -> {
+                for (String old : List.copyOf(e.entityTags())) e.removeTag(old);
+                for (String t : tags) e.addTag(t);
+            };
+        } },
+        EQUIPMENT { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            Fields t = a.table(f);
+            List<Runnable> sets = new ArrayList<>();
+            LivingEntity living = living(e);
+            for (net.minecraft.world.entity.EquipmentSlot slot : net.minecraft.world.entity.EquipmentSlot.VALUES) {
+                String name = slot.getName();
+                if (!t.has(name)) continue;
+                net.minecraft.world.item.ItemStack item = item(t, name, slots);
+                sets.add(() -> living.setItemSlot(slot, item));
+            }
+            t.done(); // a slot name vanilla doesn't have: the error lists them
+            return () -> { for (Runnable s : sets) s.run(); };
+        } },
+        GAMEMODE(false) { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            net.minecraft.world.level.GameType mode = gameType(a, f);
+            ServerPlayer p = player(e);
+            return () -> p.setGameMode(mode); // as /gamemode (Paper's change event fires)
+        } },
+        FLYING(false) { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            boolean on = a.bool(f, false);
+            ServerPlayer p = player(e);
+            return () -> {
+                p.getAbilities().flying = on && p.getAbilities().mayfly; // vanilla's game refuses flying without mayfly too
+                p.onUpdateAbilities();
+            };
+        } },
+        CAN_FLY(false) { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            boolean on = a.bool(f, false);
+            ServerPlayer p = player(e);
+            return () -> {
+                p.getAbilities().mayfly = on;
+                if (!on) p.getAbilities().flying = false;
+                p.onUpdateAbilities();
+            };
+        } },
+        FLY_SPEED(false) { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            float speed = (float) finite(a, f);
+            ServerPlayer p = player(e);
+            return () -> {
+                p.getAbilities().setFlyingSpeed(speed);
+                p.onUpdateAbilities();
+            };
+        } },
+        CURSOR_ITEM(false) { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            net.minecraft.world.item.ItemStack item = item(a, f, slots);
+            ServerPlayer p = player(e);
+            return () -> {
+                p.containerMenu.setCarried(item);
+                p.containerMenu.broadcastChanges(); // vanilla sends the carried item with the menu's changes
+            };
+        } },
+        HELD_SLOT(false) { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            int slot = a.whole(f, 0, 0, 8);
+            ServerPlayer p = player(e);
+            return () -> {
+                p.getInventory().setSelectedSlot(slot);
+                p.connection.send(new net.minecraft.network.protocol.game.ClientboundSetHeldSlotPacket(slot));
+            };
+        } },
+        TAB_NAME(false) { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            Component name = text(a, f, slots);
+            ServerPlayer p = player(e);
+            return () -> {
+                p.listName = name; // null: the player's name, as vanilla shows it
+                server().getPlayerList().broadcastAll(new net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket(
+                        net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket.Action.UPDATE_DISPLAY_NAME, p));
+            };
+        } },
+        SHOWN_COMMANDS(false) { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            List<String> names = PlayerCommands.names(a, f);
+            ServerPlayer p = player(e);
+            return () -> PlayerCommands.setShown(p, names);
+        } },
+        ALLOWED_COMMANDS(false) { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            List<String> names = PlayerCommands.names(a, f);
+            ServerPlayer p = player(e);
+            return () -> PlayerCommands.setAllowed(p, names);
         } };
 
         final String key = name().toLowerCase(Locale.ROOT);
@@ -362,7 +465,7 @@ public final class Entities {
         if (e == null) return field == Field.ALIVE ? Boolean.FALSE : null;
         return switch (field) {
             case UUID -> e.getUUID().toString();
-            case STRING, DATA, BLUEPRINT -> throw new IllegalStateException("Lullaby bug: entity." + field.name().toLowerCase(Locale.ROOT)
+            case DATA, BLUEPRINT -> throw new IllegalStateException("Lullaby bug: entity." + field.name().toLowerCase(Locale.ROOT)
                     + " is answered by the library");
             case TYPE -> EntityType.getKey(e.getType()).toString();
             case ALIVE -> slotValue instanceof ClientEntities.Fake || e.isAlive();
@@ -416,7 +519,141 @@ public final class Entities {
                 var data = DisplayData.read(e);
                 yield data == null ? null : new Wire.Tree(data);
             }
+            case EYE_POS -> {
+                Vec3 v = e.getEyePosition();
+                yield new Vector(v.x, v.y, v.z);
+            }
+            case EYE_HEIGHT -> (double) e.getEyeHeight();
+            case HEIGHT -> (double) e.getBbHeight();
+            case WIDTH -> (double) e.getBbWidth();
+            case AGE -> e.tickCount;
+            case CHUNK -> e.level().getWorld().getChunkAt(e.chunkPosition().x(), e.chunkPosition().z()); // loaded: it holds e
+            case PASSENGERS -> new Wire.Tree(new ArrayList<Object>(e.getPassengers()));
+            case SCOREBOARD_TAGS -> new Wire.Tree(new ArrayList<Object>(e.entityTags().stream().sorted().toList()));
+            case TEAM -> e.getTeam() == null ? null : e.getTeam().getName();
+            case BABY -> e instanceof LivingEntity living ? (Object) living.isBaby() : null;
+            case SNEAKING -> e.isShiftKeyDown();
+            case SPRINTING -> e.isSprinting();
+            case SWIMMING -> e.isSwimming();
+            case GLIDING -> e instanceof LivingEntity living ? (Object) living.isFallFlying() : null;
+            case SLEEPING -> e instanceof LivingEntity living ? (Object) living.isSleeping() : null;
+            case BLOCKING -> e instanceof LivingEntity living ? (Object) living.isBlocking() : null;
+            case IN_WATER -> e.isInWater();
+            case IN_LAVA -> e.isInLava();
+            case IN_RAIN -> e.isInRain();
+            case EQUIPMENT -> {
+                if (!(e instanceof LivingEntity living)) yield null;
+                java.util.Map<Object, Object> out = new java.util.LinkedHashMap<>();
+                for (net.minecraft.world.entity.EquipmentSlot slot : net.minecraft.world.entity.EquipmentSlot.VALUES) {
+                    net.minecraft.world.item.ItemStack item = living.getItemBySlot(slot);
+                    if (!item.isEmpty()) out.put(slot.getName(), item);
+                }
+                yield new Wire.Tree(out);
+            }
+            case EFFECTS -> new Wire.Tree(e instanceof LivingEntity living ? new ArrayList<Object>(living.getActiveEffects()) : new ArrayList<Object>());
+            case ATTRIBUTES -> e instanceof LivingEntity living ? new Wire.Tree(attributes(living)) : null;
+            case KILLER -> {
+                LivingEntity killer = e instanceof LivingEntity living ? living.getKillCredit() : null;
+                yield killer == null ? null : killer.getBukkitEntity();
+            }
+            case LAST_DAMAGE -> {
+                var source = e instanceof LivingEntity living ? living.getLastDamageSource() : null;
+                yield source == null ? null : new org.bukkit.craftbukkit.damage.CraftDamageSource(source);
+            }
+            case LEASH_HOLDER -> {
+                Entity holder = e instanceof net.minecraft.world.entity.Leashable l ? l.getLeashHolder() : null;
+                yield holder == null ? null : holder.getBukkitEntity();
+            }
+            case GAMEMODE -> e instanceof ServerPlayer p ? p.gameMode().getName() : null;
+            case FLYING -> e instanceof ServerPlayer p ? (Object) p.getAbilities().flying : null;
+            case CAN_FLY -> e instanceof ServerPlayer p ? (Object) p.getAbilities().mayfly : null;
+            case FLY_SPEED -> e instanceof ServerPlayer p ? (Object) (double) p.getAbilities().getFlyingSpeed() : null;
+            case OP -> e instanceof ServerPlayer p ? (Object) server().getPlayerList().isOp(p.nameAndId()) : null;
+            case PING -> e instanceof ServerPlayer p ? (Object) p.connection.latency() : null;
+            case LOCALE -> e instanceof ServerPlayer p ? p.clientInformation().language() : null;
+            case CLIENT_BRAND -> e instanceof ServerPlayer p ? p.connection.clientBrand : null; // nil until the game said it
+            case VIEW_DISTANCE -> e instanceof ServerPlayer p ? (Object) p.clientInformation().viewDistance() : null;
+            case CURSOR_ITEM -> {
+                if (!(e instanceof ServerPlayer p) || p.containerMenu.getCarried().isEmpty()) yield null;
+                yield p.containerMenu.getCarried().copy();
+            }
+            case HELD_SLOT -> e instanceof ServerPlayer p ? (Object) p.getInventory().getSelectedSlot() : null;
+            case TAB_NAME -> e instanceof ServerPlayer p && p.listName != null ? PaperAdventure.asAdventure(p.listName) : null;
+            case KEY_PRESSED -> e instanceof ServerPlayer p ? new Wire.Tree(keys(p.getLastClientInput())) : null;
+            case SHOWN_COMMANDS -> e instanceof ServerPlayer p ? PlayerCommands.shown(p) : null;
+            case ALLOWED_COMMANDS -> e instanceof ServerPlayer p ? PlayerCommands.allowed(p) : null;
         };
+    }
+
+    /**
+     * The keys the player's game said are down now: vanilla's Input record (W A S D, jump, shift, sprint), each
+     * component by its own name (the same seven as the input event's player_input).
+     */
+    static java.util.Map<Object, Object> keys(net.minecraft.world.entity.player.Input input) {
+        java.util.Map<Object, Object> out = new java.util.LinkedHashMap<>();
+        for (var c : net.minecraft.world.entity.player.Input.class.getRecordComponents()) {
+            try {
+                out.put(c.getName(), c.getAccessor().invoke(input));
+            } catch (ReflectiveOperationException ex) {
+                throw new IllegalStateException("Lullaby bug: vanilla's Input has no readable " + c.getName(), ex);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * e.attributes: every attribute the entity has, by its id ("movement_speed" for vanilla's, the full id for others):
+     * { base, value (after modifiers), default (the attribute's own), modifiers = { { id, amount, operation }, ... } }.
+     * The list of attributes is vanilla's registry.
+     */
+    private static java.util.Map<Object, Object> attributes(LivingEntity living) {
+        java.util.Map<Object, Object> out = new java.util.LinkedHashMap<>();
+        for (var holder : BuiltInRegistries.ATTRIBUTE.listElements().toList()) {
+            var instance = living.getAttributes().getInstance(holder);
+            if (instance == null) continue;
+            java.util.Map<Object, Object> one = new java.util.LinkedHashMap<>();
+            one.put("base", instance.getBaseValue());
+            one.put("value", instance.getValue());
+            one.put("default", holder.value().getDefaultValue());
+            List<Object> modifiers = new ArrayList<>();
+            for (var m : instance.getModifiers()) {
+                java.util.Map<Object, Object> mod = new java.util.LinkedHashMap<>();
+                mod.put("id", m.id().toString());
+                mod.put("amount", m.amount());
+                mod.put("operation", m.operation().getSerializedName());
+                modifiers.add(mod);
+            }
+            one.put("modifiers", modifiers);
+            out.put(shortId(holder.key().identifier()), one);
+        }
+        return out;
+    }
+
+    /** A vanilla id as scripts write it: "movement_speed" for minecraft's own, the full id for others. */
+    static String shortId(Identifier id) {
+        return id.getNamespace().equals(Identifier.DEFAULT_NAMESPACE) ? id.getPath() : id.toString();
+    }
+
+    /** gamemode = "survival" | "creative" | "adventure" | "spectator" (vanilla's names, as /gamemode takes them). */
+    static net.minecraft.world.level.GameType gameType(Fields a, String f) {
+        java.util.Map<String, net.minecraft.world.level.GameType> modes = new java.util.LinkedHashMap<>();
+        for (var mode : net.minecraft.world.level.GameType.values()) modes.put(mode.getName(), mode);
+        a.required(f, Fields.names(modes));
+        return a.choice(f, modes, null);
+    }
+
+    /**
+     * An item field: an item_stack, vanilla's item text ("diamond_sword[damage=5]", as /give takes it) or false for
+     * nothing. A copy, so changing the script's item_stack later doesn't change the entity's.
+     */
+    static net.minecraft.world.item.ItemStack item(Fields a, String f, IntFunction<Object> slots) {
+        Object v = a.raw(f);
+        if (Boolean.FALSE.equals(v)) return net.minecraft.world.item.ItemStack.EMPTY;
+        if (v instanceof String text) return Codecs.itemParse(text);
+        if (v instanceof Wire.Table t && Codecs.kindName(t.kind).equals("item_stack")) {
+            return ((net.minecraft.world.item.ItemStack) slots.apply(((Number) t.hash.get(Boolean.TRUE)).intValue())).copy();
+        }
+        throw a.wrong(f, "an item_stack, item text like \"diamond_sword\" or false", v);
     }
 
     /** The slot value an action names: the library sends the entity as its slot number. */
@@ -466,6 +703,27 @@ public final class Entities {
             if (blueprint && !c.blueprint) continue;
             if (!a.has(c.key)) continue;
             if (fake && c == Change.TARGET) continue;
+            try {
+                changes.add(c.prepare(a, c.key, e, slots));
+            } catch (RuntimeException skip) {
+                if (skip != SKIP) throw skip;
+            }
+        }
+        return changes;
+    }
+
+    /** The change fields given in {@code a}, by name (reads them all, so done() knows them). */
+    static List<String> given(Fields a) {
+        List<String> out = new ArrayList<>();
+        for (Change c : CHANGES) if (a.has(c.key)) out.add(c.key);
+        return out;
+    }
+
+    /** As prepare, for only the change fields named in {@code keys} (clientside_modify_entity{ }). */
+    static List<Runnable> prepareOnly(Fields a, Entity e, IntFunction<Object> slots, Set<String> keys) {
+        List<Runnable> changes = new ArrayList<>();
+        for (Change c : CHANGES) {
+            if (!keys.contains(c.key) || !a.has(c.key)) continue;
             try {
                 changes.add(c.prepare(a, c.key, e, slots));
             } catch (RuntimeException skip) {

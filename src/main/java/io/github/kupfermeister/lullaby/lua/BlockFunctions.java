@@ -7,6 +7,7 @@ import java.util.List;
 import party.iroiro.luajava.Lua;
 
 import static io.github.kupfermeister.lullaby.lua.JavaFunctions.add;
+import static io.github.kupfermeister.lullaby.lua.JavaFunctions.addFree;
 import static io.github.kupfermeister.lullaby.lua.JavaFunctions.pushOrNil;
 import static io.github.kupfermeister.lullaby.lua.JavaFunctions.slot;
 import static io.github.kupfermeister.lullaby.lua.LuaText.push;
@@ -109,6 +110,30 @@ final class BlockFunctions {
             List<org.bukkit.entity.Entity> list = Entities.chunkEntities(slots.get(slot(L, 1)), (int) L.toInteger(2),
                     (int) L.toInteger(3));
             return list == null ? 0 : ToLua.entities(L, list, slots::add);
+        });
+        // The small fields of worlds, chunks, blocks, block states and the server (nms/WorldFields.java owns the lists)
+        addFree(lua, "object_fields", L -> {
+            L.push(String.join("\n", io.github.kupfermeister.lullaby.nms.WorldFields.worldFields(),
+                    io.github.kupfermeister.lullaby.nms.WorldFields.chunkFields(), io.github.kupfermeister.lullaby.nms.WorldFields.blockFields(),
+                    io.github.kupfermeister.lullaby.nms.WorldFields.stateFields(), io.github.kupfermeister.lullaby.nms.WorldFields.serverFields()));
+            return 1;
+        });
+        add(lua, "world_get", L -> ToLua.object(L, io.github.kupfermeister.lullaby.nms.WorldFields.world(slots.get(slot(L, 1)),
+                (int) L.toInteger(2)), slots::add));
+        add(lua, "chunk_get", L -> ToLua.object(L, io.github.kupfermeister.lullaby.nms.WorldFields.chunk(slots.get(slot(L, 1)),
+                (int) L.toInteger(2), (int) L.toInteger(3), (int) L.toInteger(4)), slots::add));
+        add(lua, "block_get", L -> ToLua.object(L, io.github.kupfermeister.lullaby.nms.WorldFields.block(slots.get(slot(L, 1)),
+                (int) L.toInteger(2), (int) L.toInteger(3), (int) L.toInteger(4), (int) L.toInteger(5)), slots::add));
+        add(lua, "state_get", L -> ToLua.object(L, io.github.kupfermeister.lullaby.nms.WorldFields.state((int) L.toInteger(1),
+                (int) L.toInteger(2)), slots::add));
+        add(lua, "server_get", L -> ToLua.object(L, io.github.kupfermeister.lullaby.nms.WorldFields.server((int) L.toInteger(1)), slots::add));
+        add(lua, "world_modify", L -> {
+            L.push(io.github.kupfermeister.lullaby.nms.WorldFields.modifyWorld(Wire.read(L.toBuffer(1)), slots::get));
+            return 1;
+        });
+        add(lua, "chunk_modify", L -> {
+            L.push(io.github.kupfermeister.lullaby.nms.WorldFields.modifyChunk(Wire.read(L.toBuffer(1)), slots::get));
+            return 1;
         });
     }
 }

@@ -396,6 +396,147 @@ function lib.text_component(x)
 	error("text_component needs text, a table or a text_component, got " .. I.type_name(x), 2)
 end
 
+
+-- styled("<b>Hi</b> ", ...): tag text -> text_component. LINEAR: read left to right, each tag only switches a style
+-- on or off (no tree, so <b><u>x</b>y</u> is fine), and every piece of text between tags becomes one part with the
+-- styles on at that point. It never errors on the text (jft 2026-11-28: variables are joined in with .. and their
+-- tags are read too): a tag it doesn't know, or a < without >, is shown as written; closing what isn't open does
+-- nothing; what isn't closed runs to the end of that argument. Each argument starts unstyled: text is read, a
+-- text_component or a table is put in as one part, a number as its exact text.
+-- Vanilla owns the color names (TextColor, read once here).
+local STYLE_COLORS = {}
+for name in string.gmatch(J.text_colors(), "[^\n]+") do STYLE_COLORS[name] = true end
+-- tag -> vanilla's style field (jft 2026-11-28: obfuscated is <x>)
+local STYLE_FLAGS = { b = "bold", i = "italic", u = "underlined", s = "strikethrough", x = "obfuscated" }
+local FLAG_ORDER = { "b", "i", "u", "s", "x" }
+
+-- "#f00" or "#ff0000" -> "#ff0000"; nil for anything else.
+local function hex_color(name)
+	if find(name, "^#%x%x%x$") then
+		local r, g, b = sub(name, 2, 2), sub(name, 3, 3), sub(name, 4, 4)
+		return "#" .. r .. r .. g .. g .. b .. b
+	end
+	if find(name, "^#%x%x%x%x%x%x$") then return name end
+	return nil
+end
+
+-- A font id vanilla takes: "alt", "minecraft:uniform", "mypack:fonts/big" (lowercase, as vanilla's Identifier).
+local function font_id(id)
+	local namespace, path = id:match("^([%l%d_.%-]+):([%l%d_.%-/]+)$")
+	if namespace then return id end
+	if find(id, "^[%l%d_.%-/]+$") then return id end
+	return nil
+end
+
+-- Reads one text into parts (appended to `parts`). Returns nothing.
+local function read_styled(text, parts)
+	local colors, fonts, on = {}, {}, {}
+	local pending, n = {}, 0
+	local function flush()
+		if n == 0 then return end
+		local part = { text = table.concat(pending, "", 1, n) }
+		n = 0
+		if colors[#colors] then part.color = colors[#colors] end
+		for i = 1, #FLAG_ORDER do
+			local tag = FLAG_ORDER[i]
+			if on[tag] then part[STYLE_FLAGS[tag]] = true end
+		end
+		if fonts[#fonts] then part.font = fonts[#fonts] end
+		parts[#parts + 1] = part
+	end
+	local function add(piece)
+		if piece ~= "" then n = n + 1; pending[n] = piece end
+	end
+	-- Applies one tag (the text between < and >); false if it is no tag styled( ) knows.
+	local function apply(tag)
+		local closing = sub(tag, 1, 1) == "/"
+		local name = closing and sub(tag, 2) or tag
+		if STYLE_FLAGS[name] then
+			flush(); on[name] = not closing or nil
+			return true
+		end
+		if STYLE_COLORS[name] or hex_color(name) then
+			flush()
+			if closing then colors[#colors] = nil else colors[#colors + 1] = hex_color(name) or name end
+			return true
+		end
+		if closing and name == "font" then
+			flush(); fonts[#fonts] = nil
+			return true
+		end
+		if not closing then
+			if name == "r" then
+				flush(); colors, fonts, on = {}, {}, {}
+				return true
+			end
+			local id = name:match("^font%s+(%S+)$")
+			if id and font_id(id) then
+				flush(); fonts[#fonts + 1] = id
+				return true
+			end
+		end
+		return false
+	end
+	local at = 1
+	while true do
+		local open = find(text, "<", at, true)
+		if not open then add(sub(text, at)) break end
+		add(sub(text, at, open - 1))
+		local close = find(text, ">", open + 1, true)
+		if not close then add(sub(text, open)) break end
+		if apply(sub(text, open + 1, close - 1)) then
+			at = close + 1
+		else
+			add("<") -- not a tag: the < is text, and reading goes on right after it (so "<<b>" is "<" then bold)
+			at = open + 1
+		end
+	end
+	flush()
+end
+
+--[[doc
+name: styled( )
+kind: reading
+group: Text
+words: format color colour bold italic underline tags markup chat hex font obfuscated
+syntax: styled( text, ... ) → text_component
+lead: Colored text written with tags, read from left to right: styled("<gold>Shop</gold> <b>open</b>"). Each tag switches a style on, its </tag> switches it off again, and tags may overlap (<b>bold <u>both</b> underlined</u>). Variables join in with ..: styled("<red>Hi " .. player.name), and their tags are read too. Several arguments are several parts, and each starts unstyled: styled("<red>Error: ", details) where details is text, a text_component or a number. The result is a normal text_component (so .string, message{ } and custom_name work as with any).
+arg: text | text · text_component · number | Text with tags; a text_component or a table goes in as it is (text_component("<b>") shows those letters), a number as its exact text.
+returns: text_component
+note: Tags: a color by one of vanilla's 16 names, <red> … </red> (gold, dark_blue, light_purple, ... as in /tellraw), or hex, <#f00> or <#ff0000>; closing a color goes back to the color before it. <b> bold, <i> italic, <u> underlined, <s> strikethrough, <x> obfuscated (the scrambling letters), each with its </b> … . <font alt> … </font> uses another font (an id, like vanilla: alt, uniform, illageralt, or a resource pack's own). <r> switches everything off.
+note: It never fails on the text: a tag it doesn't know (<bold>, <3) or a < without > shows as written, closing a tag that isn't on does nothing, and a tag left on runs to the end of that argument. So a typo shows up in the chat instead of stopping the script.
+example:
+  message{ player = me, text = styled("<gold><b>Shop</b></gold> <gray>open until <#5f5>8 pm") }
+  local name = styled("<red>Boss ", "<x>??</x>")
+try: /lullaby run message{ player = me, text = styled("<gold>Hello <b>" .. me.name .. "</b></gold>, <#7cf>welcome<r> back!") }
+expert: Thread | main thread, like every script
+expert: Cost | reading the tags is plain Lua, 1–2 µs per tag; then one call to vanilla's component codec, 10–100 µs (guess, not measured)
+expert: Under the hood | plain Lua turns the tags into vanilla's codec shape ({ text = "", extra = { { text = "Shop", color = "gold", bold = true }, ... } }), which vanilla's component codec checks
+expert: Can fail | an argument that isn't text, a text_component, a table or a number; a table part vanilla's codec refuses. Never because of the tags
+expert: Reload | the result is a plain table: it goes with the Lua state
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.styled(...)
+	local parts = {}
+	for i = 1, select("#", ...) do
+		local x = (select(i, ...))
+		local t = type(x)
+		if t == "string" then
+			read_styled(x, parts)
+		elseif t == "number" or I.is_int64(x) then
+			parts[#parts + 1] = { text = I.to_text(x) }
+		elseif t == "table" and (meta_of(x) == nil or meta_of(x) == COMPONENT) then
+			parts[#parts + 1] = x
+		else
+			-- FORMAT: wrong argument for styled()
+			error("styled: argument " .. i .. " must be text, a text_component or a number, got " .. I.type_name(x), 2)
+		end
+	end
+	if #parts == 0 then return setmetatable({ text = "" }, COMPONENT) end
+	return new_component(J.component_from_table(I.wire({ text = "", extra = parts })))
+end
+
 --[[doc
 name: from_json( )
 kind: reading

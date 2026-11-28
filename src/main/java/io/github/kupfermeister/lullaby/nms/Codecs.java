@@ -19,6 +19,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.IntFunction;
 import java.util.function.ToIntFunction;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.TextColor;
 import net.minecraft.commands.CommandBuildContext;
 import net.minecraft.commands.arguments.ComponentArgument;
 import net.minecraft.commands.arguments.ParticleArgument;
@@ -463,6 +465,16 @@ public final class Codecs {
     /** A vanilla component from a Lua table in codec shape (strings are literal text, as vanilla). */
     public static Component componentFromTable(Object wire, IntFunction<Object> slots) {
         return get(ComponentSerialization.CODEC.parse(ops(), unwrap(plain(wire, slots))));
+    }
+
+    /** Vanilla's named text colors ("red", "dark_blue", ...), one per line: styled( )'s color tags (lazy.lua). */
+    public static String textColorNames() {
+        StringBuilder names = new StringBuilder();
+        for (ChatFormatting format : ChatFormatting.values()) {
+            TextColor color = TextColor.fromLegacyFormat(format);
+            if (color != null) names.append(color.serialize()).append('\n');
+        }
+        return names.toString();
     }
 
     private static ComponentArgument componentArgument;

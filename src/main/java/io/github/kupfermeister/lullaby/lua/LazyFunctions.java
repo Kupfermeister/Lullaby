@@ -28,6 +28,10 @@ final class LazyFunctions {
             push(L, Codecs.kindList());
             return 1;
         });
+        addFree(lua, "text_colors", L -> {
+            push(L, Codecs.textColorNames());
+            return 1;
+        });
         add(lua, "slot_copy", L -> {
             L.push(slots.add(slots.get(slot(L, 1))));
             return 1;

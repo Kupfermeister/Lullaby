@@ -9,9 +9,9 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.player.PlayerJoinEvent;
 
 /**
- * Built-in join message: every player who joins gets a short "this server runs Lullaby" note with a link to the repo.
- * Scripts can't change it. The only switch is the config key {@code hide_ad = true}, which jft (2026-11-29) wants
- * kept out of the docs, the default config and DEFAULTS in core.lua on purpose: whoever finds it may use it.
+ * Built-in join message: the player who joins gets a short "this server runs Lullaby" note with a link to the repo.
+ * Scripts can't change it. It comes before anything scripts send on join (lowest stage, registered once before the
+ * engine, so before every script's join handler at every load): their own messages land below it.
  */
 public final class JoinAd {
 
@@ -44,7 +44,7 @@ public final class JoinAd {
 
     static void start(Lullaby plugin) {
         plugin.getServer().getPluginManager().registerEvent(PlayerJoinEvent.class, new org.bukkit.event.Listener() { },
-                EventPriority.MONITOR, (listener, e) -> {
+                EventPriority.LOWEST, (listener, e) -> {
                     if (!hidden && e instanceof PlayerJoinEvent join) join.getPlayer().sendMessage(MESSAGE);
                 }, plugin);
     }

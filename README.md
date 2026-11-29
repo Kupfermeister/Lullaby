@@ -44,12 +44,11 @@ How the plugin is built inside, and how to add to it: [ARCHITECTURE.md](ARCHITEC
 
 ## First script
 
-1. Build the jar: `gradlew build` (the first build takes a few minutes). It lands in `build/libs/`.
-2. Put it in your Paper 26.3 server's `plugins` folder and start the server once. Lullaby creates
+1. Put Lullaby in your Paper 26.3 server's `plugins` folder and start the server once. Lullaby creates
    `plugins/lullaby/` with `config.lua` and `scripts/lullaby.lua` (examples, all switched off).
-3. Open `plugins/lullaby/scripts/lullaby.lua` and add the `hello` command from above at the end.
-4. In the game (as op) or in the console, type `/lullaby reload` (or the short `/lul`).
-5. Type `/hello`. You get the greeting.
+2. Open `plugins/lullaby/scripts/lullaby.lua` and add the `hello` command from above at the end.
+3. In the game (as op) or in the console, type `/lullaby reload` (or the short `/lul`).
+4. Type `/hello`. You get the greeting.
 
 A mistake shows up as a red message with the file and line, in the console and for ops in chat. Every `.lua` file
 in `scripts/` and its folders loads; a file whose name starts with `--` is skipped. Next stop:

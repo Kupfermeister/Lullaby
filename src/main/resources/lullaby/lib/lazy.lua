@@ -855,6 +855,59 @@ function lib.item_type(x)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
+-- register_item{ }: collected while scripts load, applied all at once at the end (nms/CustomItems.java)
+-- ---------------------------------------------------------------------------------------------------------------
+
+local debug_getinfo = debug.getinfo -- private copy: the sandbox removes debug from scripts' reach
+
+--[[doc
+name: register_item{ }
+kind: doing
+group: Registries
+also: item_type
+words: item kind block placer bucket change items
+syntax: register_item{ id = text, <field> = value, ... }
+lead: Changes an item kind: every item of it, on the whole server. So far vanilla items ("stone"), item tags ("#minecraft:boats") and every item ("*"), with the settings of their Java class that /give can't change. They are vanilla's own fields, really used by vanilla's code: register_item{ id = "stone", block = "dirt" } makes every stone item place dirt. Only while scripts load (at the top of a file). Each load first puts every changed item back to vanilla, so a removed line goes back too. item_type( ) reads every field back by the same name.
+arg: id | text | A vanilla item ("stone"), "#tag" for every item in that item tag, or "*" for every item. A group sets each field on each of its items that has it; a single item's own register_item{ } wins over a group.
+arg: <field>? | text · number · boolean · text_component · item_stack · item_type · list | Any field item_type( ) shows besides id, components and tags, by the same name: block (what it places), wall_block and attachment_direction (torches, signs, heads), content (a bucket's fluid), type or entity_type (the entity of mob buckets, minecarts, paintings, boats; only entities of the same sort: a boat takes boats), empty_sound, place_sound, can_interact_with, consume_item_damage, crafting_remaining_item (what crafting leaves: an item, or false for nothing), description_id. A field the item doesn't have is an error listing the ones it has.
+returns: nothing
+example:
+  register_item{ id = "stone", block = "dirt" }                         -- stone places dirt
+  register_item{ id = "water_bucket", content = "lava" }                -- the water bucket pours lava
+  register_item{ id = "milk_bucket", crafting_remaining_item = false }  -- crafting with milk keeps no bucket
+expert: Thread | main thread, like every script
+expert: Cost | nothing per use: vanilla's own code reads the changed field. At load, about 1 µs per field and item (guess, not measured)
+expert: Under the hood | writes vanilla's final fields of the Item object by reflection (nms/ItemFields.java), keeping the originals to put back at each load
+expert: Can fail | unknown item, tag or field, a value of the wrong kind (a cow for a boat); new items (lullaby:...) can't be declared yet
+expert: Reload | everything goes back to vanilla first, then this load's declarations apply; the players' games keep vanilla's own items, so what they predict is vanilla's until the server answers (a stone item with block = dirt shows stone for a moment, then dirt), and the smithing template texts and icons and description_id, which only the games show, show no change
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.register_item(a)
+	-- FORMAT: register_item{} without { }, outside loading, without a text id
+	if type(a) ~= "table" then error("register_item{} needs { }: register_item{ id = \"stone\", block = \"dirt\" }", 2) end
+	if not I.loading then error("register_item{} works only while scripts load (at the top of a file)", 2) end
+	if type(a.id) ~= "string" then
+		error("register_item{}: id must be text like \"stone\", \"#minecraft:boats\" or \"*\", got " .. I.type_name(a.id), 2)
+	end
+	local fields, any = {}, false
+	for key, value in raw_next, a do
+		if key ~= "id" then fields[key] = value; any = true end
+	end
+	local info = debug_getinfo(2, "Sl")
+	J.item_decl((a.id:gsub("[\t\n]", " ")), info.source:sub(2), tostring(info.currentline), any and I.wire(fields) or nil)
+end
+
+-- After all scripts loaded (loader.lua): Java applies the declarations; its problems become normal reports at their lines.
+function I.items_declared()
+	local problems = J.items_declare()
+	for line in problems:gmatch("[^\n]+") do
+		local kind, file, at, message = line:match("^([^\t]*)\t([^\t]*)\t([^\t]*)\t(.*)$")
+		J.report(kind, file, tonumber(at) or -1, "register_item{}", message)
+	end
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
 -- pairs and next (LuaJIT ignores __pairs, so Lullaby has its own; core.lua puts them into the sandbox)
 -- ---------------------------------------------------------------------------------------------------------------
 

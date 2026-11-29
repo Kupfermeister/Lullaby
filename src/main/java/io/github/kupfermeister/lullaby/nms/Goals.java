@@ -369,7 +369,7 @@ public final class Goals {
         return c == float.class || c == Float.class ? (Object) (float) d : (Object) d;
     }
 
-    private static Class<?> entityClass(Fields a, String field, Object v) {
+    static Class<?> entityClass(Fields a, String field, Object v) {
         Identifier id = v instanceof String s ? Identifier.tryParse(s) : null;
         if (id == null) throw a.wrong(field, "an entity id like \"zombie\"", v);
         if (id.equals(Identifier.withDefaultNamespace("player"))) return net.minecraft.world.entity.player.Player.class;

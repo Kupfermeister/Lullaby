@@ -77,13 +77,14 @@ function I.load_all()
 		exists[path] = true
 		order[#order + 1] = path
 	end
-	I.loading = true -- register_command{}, register_block{}, register_world{} and register_entity{} work only now (commands.lua, blocks.lua, worlds.lua, entities.lua)
+	I.loading = true -- register_command{}, register_block{}, register_world{}, register_entity{} and register_item{} work only now (commands.lua, blocks.lua, worlds.lua, entities.lua, lazy.lua)
 	I.blocks_begin()
 	J.entities_begin() -- register_entity{ } fills a new table of kinds (nms/EntityKinds.java)
 	for i = 1, #order do load_file(order[i]) end
 	I.loading = false
 	I.worlds_declared() -- worlds.lua: all register_world{ } at once, before the blocks (their worlds exist then)
 	I.blocks_declared() -- blocks.lua: all register_block{ } at once, so a removed one is seen as removed
+	I.items_declared() -- lazy.lua: all register_item{ } at once, after the blocks (an item may name a new block)
 	J.entities_declare() -- the kinds of this load replace the old ones; loaded mobs of changed kinds are redone
 	return count
 end

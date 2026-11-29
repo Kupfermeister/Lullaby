@@ -79,6 +79,16 @@ final class LazyFunctions {
             L.push(Codecs.itemTypeInfo(string(L, 1)));
             return 1;
         });
+        // register_item{ } (nms/CustomItems.java): id, file, line, then the fields as a wire table (nil: none).
+        add(lua, "item_decl", L -> {
+            Object fields = L.isNil(4) ? null : Wire.read(L.toBuffer(4));
+            io.github.kupfermeister.lullaby.nms.CustomItems.addDecl(string(L, 1), string(L, 2), string(L, 3), fields);
+            return 0;
+        });
+        add(lua, "items_declare", L -> {
+            push(L, io.github.kupfermeister.lullaby.nms.CustomItems.declare(slotLookup));
+            return 1;
+        });
         add(lua, "item_matches", L -> {
             L.push(Codecs.itemMatches(slots.get(slot(L, 1)), slots.get(slot(L, 2))));
             return 1;

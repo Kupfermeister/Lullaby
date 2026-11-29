@@ -34,7 +34,7 @@ import net.minecraft.world.level.GameType;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 
 /**
- * Entity actions beside modify_entity{ } (jft 2026-11-29): add_effect{ }, clear_effect{ }, modify_attribute{ } and
+ * Entity actions beside modify_entity{ } (jft 2026-11-29): add_effect{ }, clear_effect{ }, the attributes field and
  * clientside_modify_entity{ }. Main thread only.
  */
 public final class EntityActions {
@@ -104,38 +104,82 @@ public final class EntityActions {
     }
 
     /**
-     * modify_attribute{ entity = , attribute = , base = , add_modifier = , remove_modifier = }: changes one attribute
-     * (vanilla's AttributeInstance; as /attribute). A modifier added here is permanent (saved with the entity, as
-     * /attribute ... modifier add). false if the entity is gone or doesn't have that attribute.
+     * modify_entity{ attributes = { scale = 2, movement_speed = { base = 0.3, add_modifier = { id = "my:fast",
+     * amount = 0.1 }, remove_modifier = "my:slow", modifiers = { ... } } } } (jft 2026-11-29: attributes are a field,
+     * modify_attribute{ } is gone). A number is the base value. modifiers (the list entity.attributes reads) replaces
+     * the saved modifiers; its entries with saved = false come from equipment, effects or sprinting and are skipped, so
+     * a read table goes back in (e.blueprint). value and default are read only and ignored. As vanilla's /attribute:
+     * AttributeInstance setBaseValue, addOrReplacePermanentModifier, removeModifier. null for entities without
+     * attributes; an attribute this entity doesn't have is ignored.
      */
-    public static boolean modifyAttribute(Object wire, IntFunction<Object> slots) {
-        Fields a = new Fields("modify_attribute{}", wire);
-        Object slotValue = named(a, slots);
-        Holder<Attribute> attribute = registered(a, "attribute", BuiltInRegistries.ATTRIBUTE, "\"movement_speed\"");
-        boolean hasBase = a.has("base");
-        double base = a.number("base", 0);
-        if (hasBase && !Double.isFinite(base)) throw a.wrong("base", "a finite number", a.raw("base"));
-        List<AttributeModifier> add = new ArrayList<>();
-        if (a.has("add_modifier")) for (Object one : oneOrList(a, "add_modifier")) add.add(modifier(a, one));
-        List<Identifier> remove = new ArrayList<>();
-        if (a.has("remove_modifier")) {
-            for (Object one : oneOrList(a, "remove_modifier")) {
-                Identifier id = one instanceof String s ? Identifier.tryParse(s) : null;
-                if (id == null) throw a.wrong("remove_modifier", "a modifier id like \"my:boost\" or a list of them", one);
-                remove.add(id);
+    static Runnable attributes(Fields a, String f, net.minecraft.world.entity.Entity e) {
+        Fields t = a.table(f);
+        List<Runnable> sets = new ArrayList<>();
+        LivingEntity living = e instanceof LivingEntity l ? l : null;
+        for (Map.Entry<Object, Object> entry : t.entries().entrySet()) {
+            String key = String.valueOf(entry.getKey());
+            String field = f + "." + key;
+            Identifier id = Identifier.tryParse(key);
+            var found = id == null ? java.util.Optional.<Holder.Reference<Attribute>>empty() : BuiltInRegistries.ATTRIBUTE.get(id);
+            if (found.isEmpty()) {
+                List<String> names = new ArrayList<>();
+                for (Identifier known : BuiltInRegistries.ATTRIBUTE.keySet()) names.add(Entities.shortId(known));
+                List<String> close = Fields.closeNames(key, names);
+                // FORMAT: an attribute id that doesn't exist, with close names
+                throw new IllegalArgumentException(a.what() + ": " + field + ": there is no attribute \"" + key + "\""
+                        + (close.isEmpty() ? "" : " (did you mean " + String.join(", ", close) + "?)"));
             }
+            Holder<Attribute> attribute = found.get();
+            Object v = entry.getValue();
+            Double base = null;
+            List<AttributeModifier> replace = null;
+            List<AttributeModifier> add = new ArrayList<>();
+            List<Identifier> remove = new ArrayList<>();
+            if (v instanceof Number n) {
+                base = n.doubleValue();
+            } else if (v instanceof Wire.Table) {
+                Fields one = new Fields(a.what() + ": " + field, v);
+                if (one.has("base")) base = one.number("base", 0);
+                one.raw("value"); // read only: ignored, so a read table goes back in
+                one.raw("default");
+                if (one.has("modifiers")) {
+                    replace = new ArrayList<>();
+                    for (Object m : one.list("modifiers")) {
+                        if (m instanceof Wire.Table mt && Boolean.FALSE.equals(mt.hash.get("saved"))) continue;
+                        replace.add(modifier(one, "modifiers", m));
+                    }
+                }
+                if (one.has("add_modifier")) for (Object m : oneOrList(one, "add_modifier")) add.add(modifier(one, "add_modifier", m));
+                if (one.has("remove_modifier")) {
+                    for (Object r : oneOrList(one, "remove_modifier")) {
+                        Identifier rid = r instanceof String s ? Identifier.tryParse(s) : null;
+                        if (rid == null) throw one.wrong("remove_modifier", "a modifier id like \"my:boost\" or a list of them", r);
+                        remove.add(rid);
+                    }
+                }
+                one.done();
+            } else {
+                throw a.wrong(field, "a number (the base) or { base = , add_modifier = , remove_modifier = , modifiers = }", v);
+            }
+            // FORMAT: attribute base that isn't finite
+            if (base != null && !Double.isFinite(base)) throw a.wrong(field, "a finite base", base);
+            if (living == null) continue;
+            var instance = living.getAttribute(attribute);
+            if (instance == null) continue; // an attribute this entity doesn't have: ignored
+            Double newBase = base;
+            List<AttributeModifier> all = replace;
+            sets.add(() -> {
+                if (newBase != null) instance.setBaseValue(newBase); // vanilla keeps it in the attribute's range
+                if (all != null) {
+                    for (AttributeModifier old : List.copyOf(instance.getPermanentModifiers())) instance.removeModifier(old.id());
+                    for (AttributeModifier m : all) instance.addOrReplacePermanentModifier(m);
+                }
+                for (Identifier rid : remove) instance.removeModifier(rid);
+                for (AttributeModifier m : add) instance.addOrReplacePermanentModifier(m);
+            });
         }
-        a.done();
-        // FORMAT: modify_attribute{} with nothing to change
-        if (!hasBase && add.isEmpty() && remove.isEmpty())
-            throw new IllegalArgumentException("modify_attribute{}: nothing to change (give base, add_modifier or remove_modifier)");
-        if (!(Entities.entity(slotValue) instanceof LivingEntity living)) return false;
-        var instance = living.getAttribute(attribute);
-        if (instance == null) return false;
-        if (hasBase) instance.setBaseValue(base); // vanilla keeps it in the attribute's range
-        for (Identifier id : remove) instance.removeModifier(id);
-        for (AttributeModifier m : add) instance.addOrReplacePermanentModifier(m);
-        return true;
+        if (living == null) return null;
+        return () -> { for (Runnable s : sets) s.run(); };
     }
 
     /** A field that takes one value or a list of them (a plain table with only list entries is a list). */
@@ -146,11 +190,12 @@ public final class EntityActions {
     }
 
     /** { id = "my:boost", amount = 0.1, operation = "add_multiplied_base" } (operation default add_value). */
-    private static AttributeModifier modifier(Fields outer, Object v) {
+    private static AttributeModifier modifier(Fields outer, String field, Object v) {
         if (!(v instanceof Wire.Table t) || t.kind >= 0) {
-            throw outer.wrong("add_modifier", "{ id = \"my:boost\", amount = number, operation = \"add_value\" } or a list of them", v);
+            throw outer.wrong(field, "{ id = \"my:boost\", amount = number, operation = \"add_value\" } or a list of them", v);
         }
-        Fields m = new Fields(outer.what() + ": add_modifier", t);
+        Fields m = new Fields(outer.what() + ": " + field, t);
+        m.raw("saved"); // read only (entity.attributes reads it): ignored
         Object rawId = m.required("id", "a modifier id like \"my:boost\"");
         Identifier id = rawId instanceof String s ? Identifier.tryParse(s) : null;
         if (id == null) throw m.wrong("id", "a modifier id like \"my:boost\"", rawId);
@@ -173,6 +218,18 @@ public final class EntityActions {
             "display_data", "baby");
     private static final Set<String> PLAYER_FIELDS = Set.of("gamemode", "flying", "can_fly", "fly_speed", "tab_name");
 
+    /** DATA_FIELDS plus the component fields (variant, collar, profile, ...: vanilla sends them as entity data). */
+    private static Set<String> shown;
+
+    private static Set<String> dataFields() {
+        if (shown == null) {
+            Set<String> all = new java.util.TreeSet<>(DATA_FIELDS);
+            all.addAll(Entities.componentFields());
+            shown = Set.copyOf(all);
+        }
+        return shown;
+    }
+
     /**
      * clientside_modify_entity{ entity = , player(s) = , ...fields }: only the viewers' games are told another value;
      * the server's entity stays as it is. Entity data: a copy of the entity (never in a world: a fresh one of the same
@@ -190,9 +247,9 @@ public final class EntityActions {
         List<ServerPlayer> viewers = viewers(a, slots);
         List<String> given = Entities.given(a);
         for (String f : given) {
-            if (!DATA_FIELDS.contains(f) && !PLAYER_FIELDS.contains(f)) {
+            if (!dataFields().contains(f) && !PLAYER_FIELDS.contains(f)) {
                 // FORMAT: a field clientside_modify_entity{} can't show, with the ones it can
-                List<String> can = new ArrayList<>(DATA_FIELDS);
+                List<String> can = new ArrayList<>(dataFields());
                 can.addAll(PLAYER_FIELDS);
                 can.sort(null);
                 throw new IllegalArgumentException("clientside_modify_entity{}: " + f + " can't be shown to some players only"
@@ -207,7 +264,7 @@ public final class EntityActions {
         Boolean flying = a.has("flying") ? a.bool("flying", false) : null, canFly = a.has("can_fly") ? a.bool("can_fly", false) : null;
         Float flySpeed = a.has("fly_speed") ? (float) a.number("fly_speed", 0) : null;
         Entity copy = e == null ? null : copyOf(e);
-        List<Runnable> changes = copy == null ? List.of() : Entities.prepareOnly(a, copy, slots, DATA_FIELDS);
+        List<Runnable> changes = copy == null ? List.of() : Entities.prepareOnly(a, copy, slots, dataFields());
         a.done();
         if (e == null) return false;
         copy.getEntityData().packDirty(); // what the copy took over is no change

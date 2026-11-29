@@ -22,7 +22,7 @@ final class EntityFunctions {
     private EntityFunctions() {
     }
 
-    static void fill(Lua lua, Slots slots) {
+    static void fill(Lua lua, io.github.kupfermeister.lullaby.Engine engine, Slots slots) {
         addFree(lua, "entity_fields", L -> {
             push(L, Entities.fieldList());
             return 1;
@@ -37,8 +37,24 @@ final class EntityFunctions {
             L.push(io.github.kupfermeister.lullaby.nms.EntityActions.clearEffect(Wire.read(L.toBuffer(1)), slots::get));
             return 1;
         });
-        add(lua, "attribute_modify", L -> {
-            L.push(io.github.kupfermeister.lullaby.nms.EntityActions.modifyAttribute(Wire.read(L.toBuffer(1)), slots::get));
+        // The texture type (nms/Textures.java): texture(skin, cape) and texture{ table } give base64 text; a texture's
+        // table form; its warnings (the ones known now, returned as lines; a texture that doesn't exist is reported
+        // later at the script line that made it).
+        add(lua, "texture_make", L -> {
+            push(L, io.github.kupfermeister.lullaby.nms.Textures.make(L.isNil(1) ? null : string(L, 1), L.isNil(2) ? null : string(L, 2)));
+            return 1;
+        });
+        add(lua, "texture_from_table", L -> {
+            push(L, io.github.kupfermeister.lullaby.nms.Textures.fromTable(io.github.kupfermeister.lullaby.nms.Codecs.plainTree(Wire.read(L.toBuffer(1)), slots::get)));
+            return 1;
+        });
+        add(lua, "texture_table", L -> ToLua.object(L, new Wire.Tree(io.github.kupfermeister.lullaby.nms.Textures.toTable(string(L, 1))), slots::add));
+        add(lua, "texture_check", L -> {
+            String file = string(L, 2), via = string(L, 4);
+            int line = (int) L.toInteger(3);
+            var reporter = engine.errors();
+            push(L, String.join("\n", io.github.kupfermeister.lullaby.nms.Textures.check(string(L, 1),
+                    message -> reporter.report("warning", file, line, via, message))));
             return 1;
         });
         add(lua, "client_modify", L -> {

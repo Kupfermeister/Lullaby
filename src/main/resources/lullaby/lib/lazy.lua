@@ -60,6 +60,7 @@ end
 -- An item_type inside a table goes as its id (item text, which Java takes wherever it takes an item): mark() puts
 -- the id in its place and remembers the swap in `swapped` (table, key, item_type, ...) to put it back.
 local marked, helpers, seen, swapped = {}, {}, {}, {}
+I.wire_swap = I.wire_swap or {} -- metatable -> function(value): what goes on the wire in its place (entities.lua)
 local ITEM -- set below
 local function mark(t, level)
 	seen[t] = true
@@ -67,10 +68,12 @@ local function mark(t, level)
 	for key, value in raw_next, t do
 		if type(value) == "table" and not seen[value] then
 			local meta = meta_of(value)
-			if meta == I.TYPE_META then
+			if meta == I.TYPE_META or I.wire_swap[meta] then
+				-- an item_type goes as its id; a texture as its base64 text, a profile as its table (entities.lua)
 				local n = #swapped
 				swapped[n + 1], swapped[n + 2], swapped[n + 3] = t, key, value
-				rawset(t, key, rawget(value, 1)) -- changing an existing key's value while traversing is allowed
+				local swap = I.wire_swap[meta]
+				rawset(t, key, swap and swap(value) or rawget(value, 1)) -- changing an existing key's value while traversing is allowed
 			elseif meta == ITEM then
 				seen[value] = true
 				local slot, helper = I.item_java(value)

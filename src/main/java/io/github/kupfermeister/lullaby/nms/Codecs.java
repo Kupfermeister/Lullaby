@@ -143,6 +143,11 @@ public final class Codecs {
         return map;
     }
 
+    /** {@link #plain} for the J functions outside this package (texture{ }). */
+    public static Object plainTree(Object value, IntFunction<Object> slots) {
+        return plain(value, slots);
+    }
+
     /**
      * A table whose whole-number keys are exactly 1..n, partly or wholly in the hash part (LuaJIT puts {[1]=a} and
      * grown lists there), as its items in order; null if it is not such a list.
@@ -305,6 +310,33 @@ public final class Codecs {
      */
     private static final Set<DataComponentType<?>> NBT_TYPES = Set.of(DataComponents.CUSTOM_DATA,
             DataComponents.ENTITY_DATA, DataComponents.BLOCK_ENTITY_DATA, DataComponents.BUCKET_ENTITY_DATA);
+
+    /**
+     * One component's value for Lua, as the patch shows it: SNBT text for the NBT components, vanilla's codec shape for
+     * the rest (entity components, EntityComponents.java).
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static Object componentOut(DataComponentType type, Object value) {
+        ops();
+        if (NBT_TYPES.contains(type)) return get(type.codecOrThrow().encodeStart(nbtOps, value)).toString();
+        return get(type.codecOrThrow().encodeStart(ops(), value));
+    }
+
+    /** One component's value from the LuaOps tree ({@link #plain}), as {@link #patchParse} reads a patch entry. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    static Object componentIn(DataComponentType type, Object tree) {
+        ops();
+        if (NBT_TYPES.contains(type) && tree instanceof String text) {
+            Tag tag;
+            try {
+                tag = TagParser.create(NbtOps.INSTANCE).parseFully(text);
+            } catch (CommandSyntaxException ex) {
+                throw new IllegalArgumentException(ex.getMessage()); // FORMAT: bad SNBT
+            }
+            return get(type.codecOrThrow().parse(nbtOps, tag));
+        }
+        return get(type.codecOrThrow().parse(ops(), unwrap(tree)));
+    }
 
     /** A patch from Lua: SNBT text for the NBT components, codec shape (strings literal) for the rest. */
     @SuppressWarnings({"unchecked", "rawtypes"})

@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "io.github.kupfermeister"
-version = "0.1.45-SNAPSHOT"
+version = "0.1.46-SNAPSHOT"
 
 val minecraftVersion = providers.gradleProperty("minecraftVersion").get()
 val paperBuild = providers.gradleProperty("paperBuild").get()
@@ -110,6 +110,7 @@ val eventList = tasks.register<JavaExec>("events") {
 // motor's path types, through the plugin's own nms/Goals.java (tools/goals/GoalList.java runs it with the server's
 // classes; no server starts). Part of every build (the docs need it); in the repo because the docs site reads it.
 val goalsFile = layout.projectDirectory.file("tools/docs/goals.txt")
+val componentsFile = layout.projectDirectory.file("tools/docs/entity_components.txt") // the entity component fields
 val goalList = tasks.register<JavaExec>("goals") {
     // only the compiled classes, not the resources: processResources needs the docs, which need this list
     classpath = files(sourceSets.main.get().output.classesDirs, configurations.compileClasspath, configurations.runtimeClasspath)
@@ -121,7 +122,8 @@ val goalList = tasks.register<JavaExec>("goals") {
     inputs.files(sourceSets.main.get().output.classesDirs)
     inputs.files(configurations.compileClasspath)
     outputs.file(goalsFile)
-    args(goalsFile.asFile.path)
+    outputs.file(componentsFile)
+    args(goalsFile.asFile.path, componentsFile.asFile.path)
 }
 
 tasks.processResources {

@@ -113,6 +113,7 @@ public final class Docs {
         String minecraft = minecraftVersion();
         events(entries, minecraft);
         goals(entries);
+        entityComponents(entries);
         checkExpertRows(entries);
         fresh(entries);
         objects(entries);
@@ -564,6 +565,62 @@ public final class Docs {
         System.err.println("docs: these event marks are wrong (fix " + MARKS_FILE + "):");
         for (String b : bad) System.err.println("  " + b);
         System.exit(1);
+    }
+
+    // ---- vanilla's entity components: one field each on entity( ), from entity_components.txt ----------------------
+
+    private static final String COMPONENTS_FILE = "tools/docs/entity_components.txt";
+
+    /**
+     * Adds a field row to entity( ) for every component field (variant, collar, profile, ...), from
+     * entity_components.txt (GoalList.java through nms/EntityComponents.java, the code the plugin reads them with).
+     * Each row names the components behind it and which entities take them; fieldPages makes its page.
+     */
+    private static void entityComponents(Map<String, Entry> entries) throws IOException {
+        Entry owner = null;
+        for (Entry e : entries.values()) if ("entity( )".equals(e.f().get("name"))) owner = e;
+        Entry modify = null;
+        for (Entry e : entries.values()) if ("modify_entity{ }".equals(e.f().get("name"))) modify = e;
+        if (owner == null || modify == null) throw new IllegalStateException("docs: no entity( ) or modify_entity{ } page for the component fields");
+        TreeMap<String, List<String[]>> byName = new TreeMap<>();
+        for (String line : Files.readAllLines(Path.of(COMPONENTS_FILE), StandardCharsets.UTF_8)) {
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            String[] p = line.split("	", -1);
+            if (!p[0].equals("component") || p.length < 5) throw new IllegalStateException(COMPONENTS_FILE + ": unknown line " + line);
+            byName.computeIfAbsent(p[1], k -> new ArrayList<>()).add(p);
+        }
+        java.util.Set<String> hand = new java.util.HashSet<>();
+        for (String[] f : owner.fields()) hand.add(f[0]);
+        for (Map.Entry<String, List<String[]>> n : byName.entrySet()) {
+            if (hand.contains(n.getKey())) continue; // custom_name: Entities.java's own field covers it (EntityComponents.java)
+            java.util.LinkedHashSet<String> types = new java.util.LinkedHashSet<>();
+            StringJoiner text = new StringJoiner("; ");
+            for (String[] p : n.getValue()) {
+                String sort = p[4];
+                types.add(switch (sort) {
+                    case "whole", "number" -> "number";
+                    case "boolean" -> "boolean";
+                    case "profile", "table" -> "table";
+                    default -> "text";
+                });
+                String value = switch (sort) {
+                    case "id" -> "an id (short ids work: \"pale\" for \"minecraft:pale\"; a wrong one's error lists them all)";
+                    case "whole" -> "a whole number";
+                    case "number" -> "a number";
+                    case "boolean" -> "true or false";
+                    case "text" -> "text or a text_component";
+                    case "profile" -> "the skin: read as { name, id, textures = texture, texture, cape, elytra, model }; takes a player, a name, a UUID, a texture or that table (see modify_entity{ })";
+                    case "name" -> "a name";
+                    case "table" -> "a table in vanilla's own shape";
+                    default -> sort.startsWith("names:") ? "one of " + sort.substring(6).replace(",", ", ") : sort;
+                };
+                text.add(p[2] + " (" + p[3].replace(",", ", ") + "): " + value);
+            }
+            owner.fields().add(new String[]{n.getKey(), String.join(" · ", types) + " · nil",
+                    "Vanilla's entity component " + text + ". nil for entities that don't take it. modify_entity{ } changes it (the list is read from the game: generated)."});
+            modify.args().add(new String[]{n.getKey() + "?", String.join(" · ", types),
+                    "Vanilla's entity component " + text + ". Ignored by entities that don't take it (generated from the game)."});
+        }
     }
 
     // ---- vanilla goals and path types: two generated pages for register_entity{ } ---------------------------------

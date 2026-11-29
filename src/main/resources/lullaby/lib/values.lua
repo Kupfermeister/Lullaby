@@ -1294,7 +1294,7 @@ kind: reading
 group: Values
 words: attribute attributes list all every registry
 syntax: all_attributes( ) → list of text
-lead: Every attribute id ("minecraft:movement_speed", ...), as modify_attribute{ } takes them. Full ids, sorted. A new list each call, made from the game's own registry "attribute".
+lead: Every attribute id ("minecraft:movement_speed", ...), as the attributes field of modify_entity{ } takes them (short ids work there too). Full ids, sorted. A new list each call, made from the game's own registry "attribute".
 returns: list of text
 try: /lullaby run print(#all_attributes(), all_attributes()[1])
 expert: Thread | main thread, like every script

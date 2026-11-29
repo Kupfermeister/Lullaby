@@ -270,7 +270,9 @@ field: in_lava | boolean | Whether it touches lava.
 field: in_rain | boolean | Whether rain falls on it.
 field: equipment | table · nil | What it wears and holds, by vanilla's slot names: { mainhand = item_stack, offhand = , head = , chest = , legs = , feet = , body = (horse armor, wolf armor, ...), saddle = }; empty slots are left out. Your own copies. nil for entities without health. modify_entity{ } changes the slots given.
 field: effects | list of effect | Its potion effects; an empty list if none (also for entities without health). add_effect{ } and clear_effect{ } change them.
-field: attributes | table · nil | Every attribute it has, by id (movement_speed, max_health, ...; vanilla's own without minecraft:): { base = number, value = number after modifiers, default = the attribute's default, modifiers = { { id = text, amount = number, operation = "add_value" | "add_multiplied_base" | "add_multiplied_total" }, ... } }. A copy. modify_attribute{ } changes them. nil for entities without health.
+field: attributes | table · nil | Every attribute it has, by id (movement_speed, max_health, ...; vanilla's own without minecraft:): { base = number, value = number after modifiers, default = the attribute's default, modifiers = { { id = text, amount = number, operation = "add_value" | "add_multiplied_base" | "add_multiplied_total", saved = boolean }, ... } }; saved is false for modifiers that come and go by themselves (equipment, effects, sprinting): vanilla saves only the others. A copy. modify_entity{ } changes them. nil for entities without health.
+field: components | table | Vanilla's entity components it takes (what a spawn egg can give it), by full id, in vanilla's own shape: { ["minecraft:wolf/variant"] = "minecraft:pale", ["minecraft:wolf/collar"] = "red", ... } (short keys work when changing). Each is also its own field, named after the part behind the last "/" (variant, collar, sound_variant, color, profile, ...: see the component fields below). Which entity takes which is read from the game itself. A copy. modify_entity{ } changes them.
+field: memories | table · nil | The brain memories vanilla saves with it (home, job_site, meeting_point, angry_at, universal_anger, liked_player, play_dead_ticks, admiring_disabled, the cooldowns, ...: the rule is vanilla's own, so it is every memory vanilla writes into the entity's save): { home = global_pos, angry_at = entity or UUID text, is_panicking = true, ... }; a memory that runs out is { value = , ticks_left = number }. Only the memories it has a value in. The other memories (what it sees, where it walks) are worked out by its brain every few ticks and aren't here. A copy. modify_entity{ } changes them. nil for entities without health.
 field: killer | entity · player · nil | Who gets the kill if it dies now (vanilla's kill credit: who hurt it last, for a while); nil if no one.
 field: last_damage | damage · nil | What hurt it last (for a while after the hit); nil if nothing.
 field: leash_holder | entity · player · nil | What holds its lead; nil if none.
@@ -313,6 +315,37 @@ end
 -- Java can't see: the entity object (sent as its slot number), and objects inside the values (a location's world, a
 -- target), since an object's identity doesn't cross the wire.
 -- level 3: the script line (entity_action <- the action <- script)
+-- What only Lua can see in entity fields, made ready for Java (Textures.java, Memories.java): profile = player goes
+-- as the player's number (Java takes the online player's whole profile); in memories an entity or player goes as its
+-- UUID text, a location or block as a global_pos. Returns a copy when it changes anything (the script's tables stay).
+local function memory_value(v)
+	local kind = kind_of[v]
+	if kind == "entity" or kind == "player" then return v.uuid end
+	if kind == "block" then return lib.global_pos(v.world.id, v.pos) end
+	if I.type_name(v) == "location" then
+		local pos = v[2]
+		return lib.global_pos(v[1].id, I.new_block_pos(math.floor(pos[1]), math.floor(pos[2]), math.floor(pos[3])))
+	end
+	if type(v) == "table" and meta_of(v) == nil then
+		local out = {}
+		for key, value in raw_next, v do out[key] = memory_value(value) end
+		return out
+	end
+	return v
+end
+
+function I.entity_values(t)
+	local memories, profile = t.memories, t.profile
+	local fix_memories = type(memories) == "table" and meta_of(memories) == nil
+	local fix_profile = kind_of[profile] == "player"
+	if not fix_memories and not fix_profile then return t end
+	local w = {}
+	for key, value in raw_next, t do w[key] = value end
+	if fix_memories then w.memories = memory_value(memories) end
+	if fix_profile then w.profile = slot_of[profile] end
+	return w
+end
+
 local function entity_action(name, a, example)
 	-- FORMAT: an entity action called without { }
 	if type(a) ~= "table" then error(name .. " needs { }: " .. example, 3) end
@@ -370,6 +403,10 @@ arg: display_data? | table | Display entities only (text_display, item_display, 
 arg: baby? | boolean | Mobs that have babies only. true: a baby; false: grown up.
 arg: scoreboard_tags? | list of text | Its scoreboard tags, all at once (the old ones go): { "red_team", "boss" }. No spaces in a tag, at most 1024.
 arg: equipment? | table | Entities with health only. Slots to fill, by vanilla's names (mainhand, offhand, head, chest, legs, feet, body, saddle): an item_stack, an item_type, item text ("diamond_helmet") or false to empty it. Slots not given stay.
+arg: attributes? | table | Entities with health only. By attribute id ("scale", "movement_speed", ...; an id it doesn't have is ignored): a number sets the base value, as /attribute ... base set; or { base = number, add_modifier = { id = "my:boost", amount = number, operation = "add_value" (default) | "add_multiplied_base" | "add_multiplied_total" } or a list of them, remove_modifier = id or list of ids, modifiers = list (replaces all modifiers vanilla saves; entries with saved = false are skipped) }. value and default are read only and ignored, so entity.attributes goes back in as it is. Modifiers added here are saved with the entity until removed.
+arg: components? | table | Vanilla's entity components, by id ("minecraft:wolf/variant" or "wolf/variant"), in vanilla's own shape. One this entity doesn't take is ignored; an id vanilla doesn't have is an error. Each one is also its own field (below), which is easier to write.
+note: Every vanilla entity component is also its own field (variant, sound_variant, collar, color, size, pattern, base_color, pattern_color, profile, ...: the fields after memories, generated from the game). Values as vanilla takes them, with short ids ("pale" for "minecraft:pale") and a list of what's allowed in the error. profile takes a player (online: the player's skin), a name or UUID text (vanilla looks the skin up), a texture or a texture link, or { name = , id = , textures = texture, texture = , cape = , elytra = (resource pack textures), model = "wide" | "slim" }.
+arg: memories? | table | Entities with health only. The memories vanilla saves (see entity.memories): name = value, { value = , ticks_left = number } for one that runs out, or false to forget it. Positions take a global_pos, a location or a block; who (angry_at, liked_player, ...) takes an entity, a player or UUID text. A memory its brain doesn't have is ignored.
 arg: gamemode? | text | Players only. "survival", "creative", "adventure" or "spectator", as /gamemode.
 arg: flying? | boolean | Players only. Starts or stops flying (only works while can_fly).
 arg: can_fly? | boolean | Players only. May fly (false also stops flying).
@@ -414,7 +451,7 @@ function lib.modify_entity(a)
 		end
 		t.target = slot_of[target]
 	end
-	return J.entity_modify(I.wire(t))
+	return J.entity_modify(I.wire(I.entity_values(t)))
 end
 
 --[[doc
@@ -607,7 +644,7 @@ function lib.blueprint(a)
 		if key ~= "from" then t[key] = value end
 	end
 	-- Java checks the type and every field (also unknown names) and gives the full id back
-	t.type = J.blueprint_check(I.wire(t))
+	t.type = J.blueprint_check(I.wire(I.entity_values(t)))
 	for key, value in raw_next, t do t[key] = copy(value) end -- its own copies: the script's tables may change later
 	return new_blueprint(t)
 end
@@ -663,7 +700,7 @@ status: unconfirmed
 ]]
 function lib.summon(a)
 	local t = spawn_table(a, "summon", "summon{ type = \"zombie\", location = place }")
-	return I.from_java(J.entity_summon(I.wire(t)))
+	return I.from_java(J.entity_summon(I.wire(I.entity_values(t))))
 end
 
 --[[doc
@@ -823,7 +860,7 @@ function lib.clientside_summon(a)
 	local t = spawn_table(a, "clientside_summon",
 		"clientside_summon{ type = \"text_display\", location = place, player = player }")
 	t.player, t.players = viewers(a)
-	local uuid, slot = J.client_summon(I.wire(t), I.config.clientside_entity_limit or -1)
+	local uuid, slot = J.client_summon(I.wire(I.entity_values(t)), I.config.clientside_entity_limit or -1)
 	local c = setmetatable({}, CLIENT_META)
 	client_uuid[c] = uuid
 	kind_of[c] = "client_entity"
@@ -929,7 +966,95 @@ status: unconfirmed
 ]]
 function I.new_damage(type_id, direct, causing, pos) return setmetatable({ type_id, direct, causing, pos }, DAMAGE) end
 
+-- ---------------------------------------------------------------------------------------------------------------
+-- texture: a skin (and cape) as Mojang's "textures" property, base64 text (nms/Textures.java)
+-- ---------------------------------------------------------------------------------------------------------------
+
+local TEXTURE = {}
+local texture_text = setmetatable({}, WEAK_KEYS) -- texture -> its base64 text
+local TEXTURE_FIELDS = { timestamp = true, profile_id = true, profile_name = true, signature_required = true, textures = true }
+TEXTURE.__index = function(t, key)
+	-- FORMAT: a texture field that doesn't exist
+	if not TEXTURE_FIELDS[key] then I.no_field("texture", key, "timestamp, profile_id, profile_name, signature_required, textures", 2) end
+	return I.from_java(J.texture_table(texture_text[t]))[key] -- a new table each read: your own copy
+end
+TEXTURE.__newindex = function(_, key)
+	-- FORMAT: a texture field assigned
+	error("textures can't be changed (." .. tostring(key) .. "): make a new one with texture{ } or texture( )", 2)
+end
+TEXTURE.__tostring = function(t) return texture_text[t] end -- the base64 text, as vanilla and Mojang write it
+TEXTURE.__eq = function(a, b) return texture_text[a] == texture_text[b] end
+I.TEXTURE_META = TEXTURE
+I.kind_of_texture = function(v) return meta_of(v) == TEXTURE end
+I.wire_swap = I.wire_swap or {}
+I.wire_swap[TEXTURE] = function(t) return texture_text[t] end -- on the wire a texture is its base64 text
+
+function I.new_texture(base64)
+	local t = setmetatable({}, TEXTURE)
+	texture_text[t] = base64
+	return t
+end
+
+local function texture_part(v, name)
+	if v == nil or type(v) == "string" then return v end
+	if meta_of(v) == TEXTURE then return texture_text[v] end
+	-- FORMAT: texture( ) part of the wrong kind
+	error("texture: " .. name .. " must be a texture link, its hash, base64 texture text or a texture, got " .. I.type_name(v), 3)
+end
+
+--[[doc
+name: texture( )
+kind: reading
+group: Players
+words: skin cape texture head mannequin base64 link url hash profile
+syntax: texture( skin, cape ) → texture   texture{ profile_name = , textures = { skin = { url = , metadata = { model = } }, cape = { url = } } } → texture
+lead: A skin, and maybe a cape, as the game takes it: Mojang's "textures" property (base64 text), for the profile field of mannequins and player heads (modify_entity{ entity = m, profile = texture("...") }, a head's profile component). tostring(t) gives the base64 text. Any skin texture also works as a cape. The game loads only textures on textures.minecraft.net: another link, or a texture that doesn't exist there, gives a yellow warning (never an error; the game just shows no skin then). No signature is needed.
+arg: skin | text · texture · nil | The skin: the full link ("http://textures.minecraft.net/texture/62ca70..."), the link without http://, "texture/62ca70...", just the hash ("62ca70..."), base64 texture text, or a texture (its skin). nil: no skin (a cape alone).
+arg: cape? | text · texture | The cape, in the same forms (a texture or base64 text gives its skin's link: any skin texture works as a cape).
+returns: texture
+field: textures | table | { skin = { url = text, metadata = { model = "slim" } }, cape = { url = text }, elytra = ... }: the textures in it, each with its link; metadata only where Mojang has it (slim skins). Your own copy.
+field: profile_name | text · nil | The player name Mojang wrote in it; nil if none.
+field: profile_id | text · nil | The player's UUID Mojang wrote in it (without dashes); nil if none.
+field: timestamp | number · nil | When Mojang made it, in milliseconds since 1970; nil if none.
+field: signature_required | boolean · nil | Mojang's flag; nil if none.
+note: texture{ } takes the same table as the fields above (the keys of Mojang's JSON in small letters with underscores: profileName is profile_name, SKIN is skin); each url takes every short form too.
+try: /lullaby run print(tostring(texture("62ca708a5556a89997c17a78ad777ac702e064f2f5a704af9e1ad7d6b9e46582")))
+example:
+  local look = texture(
+      "62ca708a5556a89997c17a78ad777ac702e064f2f5a704af9e1ad7d6b9e46582",
+      "texture/9c8fd85fef86945b62908de3b8b4dd05e8ff16191a0a41fda5532f7b16bc63f0"
+  )
+  modify_entity{
+      entity = mannequin,
+      profile = look,
+  }
+expert: Thread | main thread, like every script
+expert: Cost | texture( ): 10–50 µs (guess, not measured); each new link is checked once per server run in the background (one request to textures.minecraft.net, at most 100 waiting at a time; more are not checked)
+expert: Under the hood | nms/Textures.java: base64 of Mojang's JSON; the check is a HEAD request to https://textures.minecraft.net/texture/<hash>, built from the hash alone
+expert: Can fail | a part in no form it knows (not a link, hash or base64 texture); a table that isn't texture{ }'s shape
+expert: Reload | textures are plain Lua values: they go with the Lua state
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.texture(skin, cape)
+	local text
+	if type(skin) == "table" and meta_of(skin) == nil and cape == nil then
+		text = J.texture_from_table(I.wire(skin))
+	else
+		text = J.texture_make(texture_part(skin, "skin"), texture_part(cape, "cape"))
+	end
+	local file, line, via = I.script_place(2)
+	local now = J.texture_check(text, file, line, via)
+	for warning in gmatch(now, "[^\n]+") do I.warn(warning, 2) end
+	return I.new_texture(text)
+end
+
 local PROFILE = I.value_type("profile", { "name", "uuid", "textures", "textures_signature" }, {})
+-- on the wire a profile is vanilla's profile table (Textures.profileIn): name, id and its texture
+I.wire_swap[PROFILE] = function(p)
+	local t = rawget(p, 3)
+	return { name = rawget(p, 1), id = rawget(p, 2), textures = t and texture_text[t] }
+end
 -- FORMAT: a profile as text
 PROFILE.__tostring = function(p) return "profile " .. tostring(rawget(p, 1) or rawget(p, 2)) end
 
@@ -943,7 +1068,7 @@ syntax: profile.name   profile.uuid   profile.textures
 lead: A player's profile as the server knows it (name, UUID, skin), from events: event.player_profile in PlayerServerFullCheckEvent, ProfileWhitelistVerifyEvent, ... A value: your own copy, it can't be changed.
 field: name | text · nil | The name; nil if the profile has none.
 field: uuid | text · nil | The UUID, lowercase with dashes; nil if the profile has none.
-field: textures | text · nil | The skin: the "textures" property's value (base64 text, as Mojang sends it); nil if none.
+field: textures | texture · nil | The skin (and cape) as a texture: the "textures" property (tostring gives the base64 text, as Mojang sends it); nil if none.
 field: textures_signature | text · nil | Mojang's signature of textures; nil if unsigned.
 expert: Java object | none kept: a plain Lua value; other profile properties than textures aren't shown yet
 expert: Stays valid | always (a copy)
@@ -952,7 +1077,7 @@ expert: Cost | made when the event field is read: 2–10 µs (guess, not measure
 status: unconfirmed
 ]]
 function I.new_profile(name, uuid, textures, signature)
-	return setmetatable({ name, uuid, textures, signature }, PROFILE)
+	return setmetatable({ name, uuid, textures and I.new_texture(textures), signature }, PROFILE)
 end
 
 local EFFECT = I.value_type("effect", { "id", "amplifier", "duration", "ambient", "show_particles", "show_icon" }, {})
@@ -999,6 +1124,9 @@ local TREE_VALUES = {
 	text_component = function(t) return I.as_component(t[1]) end,
 	entity = function(t) return nested_entity(t[1], t[2]) end,
 	effect = function(t) return I.new_effect(t[1], t[2], t[3], t[4], t[5], t[6]) end,
+	texture = function(t) return I.new_texture(t[1]) end,
+	block_pos = function(t) return I.new_block_pos(t[1], t[2], t[3]) end,
+	global_pos = function(t) return lib.global_pos(t[1], I.new_block_pos(t[2], t[3], t[4])) end,
 }
 local function tree(t)
 	for key, value in raw_next, t do
@@ -1098,45 +1226,6 @@ function lib.clear_effect(a)
 end
 
 --[[doc
-name: modify_attribute{ }
-kind: doing
-group: Entities
-words: attribute speed movement scale size jump strength attack damage armor gravity reach modifier base
-syntax: modify_attribute{ entity = entity | player, attribute = text, base = number, add_modifier = table | { table, ... }, remove_modifier = text | { text, ... } } → boolean
-lead: Changes one attribute of an entity, as /attribute: its base value, and modifiers that add to it. entity.attributes reads them back. Modifiers added here are kept with the entity (saved) until remove_modifier takes them away; adding one with an id it already has replaces that one.
-arg: entity | entity · player | Whose (entities with health only).
-arg: attribute | text | The attribute's id: "movement_speed", "scale", "jump_strength", "attack_damage", "gravity", ...
-arg: base? | number | The new base value (vanilla keeps it inside the attribute's range).
-arg: add_modifier? | table · list of table | { id = "my:boost" (any id of your own), amount = number, operation = "add_value" (default) | "add_multiplied_base" | "add_multiplied_total" }, or a list of them.
-arg: remove_modifier? | text · list of text | The id of a modifier to take away, or a list of ids.
-returns: boolean (false if the entity is gone or doesn't have that attribute)
-try: /lullaby run modify_attribute{ entity = me, attribute = "scale", base = 2 }
-example: -- 50% faster while holding a feather
-  modify_attribute{
-      entity = p,
-      attribute = "movement_speed",
-      add_modifier = {
-          id = "myserver:feather",
-          amount = 0.5,
-          operation = "add_multiplied_base",
-      },
-  }
-  -- and back
-  modify_attribute{ entity = p, attribute = "movement_speed", remove_modifier = "myserver:feather" }
-expert: Thread | main thread, like every script
-expert: Cost | 3–15 µs (guess, not measured)
-expert: Under the hood | vanilla's AttributeInstance: setBaseValue, addOrReplacePermanentModifier, removeModifier; the game gets the change the way vanilla sends it
-expert: Can fail | an unknown attribute (with close names), nothing to change, a modifier without id or amount, an unknown operation (the error lists them), an unknown field
-expert: Reload | changes stay
-expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
-status: unconfirmed
-]]
-function lib.modify_attribute(a)
-	return J.attribute_modify(I.wire(entity_action("modify_attribute", a,
-		"modify_attribute{ entity = p, attribute = \"scale\", base = 2 }")))
-end
-
---[[doc
 name: clientside_modify_entity{ }
 kind: doing
 group: Entities
@@ -1145,7 +1234,7 @@ syntax: clientside_modify_entity{ entity = entity | player | client_entity, play
 lead: Changes how an entity looks to some players only: their games are told another value, the server's entity stays as it is. The same field names as modify_entity{ }, for what players' games show. A player can be shown to themselves too: gamemode = "creative" makes their own game act as in creative (and their tab list shows it) while the server still runs survival. Works on client_entity too (only the players given see the change).
 arg: entity | entity · player · client_entity | What to change.
 arg: player / players | player · list of player | Who sees the change. Exactly one of the two; offline players are skipped.
-arg: (fields)? | any | Shown through the entity's data: custom_name, custom_name_visible, glowing, silent, gravity, visible, fire_time (burning or not), freeze_time, air, health, absorption, left_handed, display_data, baby. Players: gamemode (their own game and everyone's tab list), flying, can_fly, fly_speed (only when that player is a viewer: their own game), tab_name (the viewers' tab list). Any other field is an error (the games don't get it, or only the server uses it).
+arg: (fields)? | any | Shown through the entity's data: custom_name, custom_name_visible, glowing, silent, gravity, visible, fire_time (burning or not), freeze_time, air, health, absorption, left_handed, display_data, baby, and every component field (variant, collar, color, profile, ...: another skin for some players). Players: gamemode (their own game and everyone's tab list), flying, can_fly, fly_speed (only when that player is a viewer: their own game), tab_name (the viewers' tab list). Any other field is an error (the games don't get it, or only the server uses it).
 returns: boolean (false if the entity is gone)
 note: The server sends its own value again whenever it changes on the server: glowing, visible, burning, sneaking and sprinting are one value in vanilla, so a sneak sends the real glowing too; health is sent whenever the entity is hurt. A faked gamemode or flying is only what the player's game believes: the server still checks everything with the real one (creative inventory picks vanish, flying is pulled back). Send it again where needed, for example in an event.
 try: /lullaby run clientside_modify_entity{ entity = me, player = me, glowing = true, gamemode = "creative" }
@@ -1168,5 +1257,5 @@ status: unconfirmed
 function lib.clientside_modify_entity(a)
 	local t = entity_action("clientside_modify_entity", a, "clientside_modify_entity{ entity = p, player = me, glowing = true }")
 	t.player, t.players = I.receivers(a, "clientside_modify_entity{}")
-	return J.client_modify(I.wire(t))
+	return J.client_modify(I.wire(I.entity_values(t)))
 end

@@ -84,6 +84,25 @@ function I.report(kind, co, level, message, origin)
 	J.report(kind, file, line, concat(via, " → "), message)
 end
 
+-- The script line `level` levels up as file, line, via (what I.report sends), for a warning Java gives later
+-- (texture( ): a texture that doesn't exist is found out after the line ran).
+function I.script_place(level)
+	local frames = script_frames(nil, level + 1)
+	local file, line = "", -1
+	if frames[1] then
+		file = frames[1].source:sub(2)
+		line = frames[1].currentline
+	end
+	local via = {}
+	local origin = I.current_origin()
+	if origin then via[1] = origin end
+	for i = #frames, 1, -1 do
+		local name = frame_name(frames[i])
+		if name then via[#via + 1] = name end
+	end
+	return file, line, concat(via, " → ")
+end
+
 -- A yellow warning about the script line `level` levels up (2 = the caller of the library function).
 function I.warn(message, level)
 	I.report("warning", nil, level + 1, message, I.current_origin())

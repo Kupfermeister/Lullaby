@@ -153,7 +153,7 @@ final class JavaFunctions {
         });
 
         EventFunctions.fill(lua, engine, slots);
-        EntityFunctions.fill(lua, slots);
+        EntityFunctions.fill(lua, engine, slots);
         BlockFunctions.fill(lua, slots);
         EffectFunctions.fill(lua, slots);
         LazyFunctions.fill(lua, slots);

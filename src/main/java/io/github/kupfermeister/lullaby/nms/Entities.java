@@ -68,7 +68,8 @@ public final class Entities {
         FIRE_TIME, FREEZE_TIME, FALL_DISTANCE, NO_DAMAGE_TIME, AIR, AI, AWARE, TARGET, CAN_PICKUP_ITEMS, ANGRY, LEFT_HANDED,
         FOOD, SATURATION, EXHAUSTION, XP, XP_LEVEL, DISPLAY_DATA,
         EYE_POS, EYE_HEIGHT, HEIGHT, WIDTH, BODY_ROTATION, AGE, CHUNK, PASSENGERS, SCOREBOARD_TAGS, TEAM, BABY, SNEAKING, SPRINTING,
-        SWIMMING, GLIDING, SLEEPING, BLOCKING, IN_WATER, IN_LAVA, IN_RAIN, EQUIPMENT, EFFECTS, ATTRIBUTES, KILLER,
+        SWIMMING, GLIDING, SLEEPING, BLOCKING, IN_WATER, IN_LAVA, IN_RAIN, EQUIPMENT, EFFECTS, ATTRIBUTES, COMPONENTS,
+        MEMORIES, KILLER,
         LAST_DAMAGE, LEASH_HOLDER,
         GAMEMODE, FLYING, CAN_FLY, FLY_SPEED, OP, PING, LOCALE, CLIENT_BRAND, VIEW_DISTANCE, CURSOR_ITEM, HELD_SLOT,
         TAB_NAME, KEY_PRESSED, SHOWN_COMMANDS, ALLOWED_COMMANDS }
@@ -289,6 +290,19 @@ public final class Entities {
             t.done(); // a slot name vanilla doesn't have: the error lists them
             return () -> { for (Runnable s : sets) s.run(); };
         } },
+        ATTRIBUTES { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            Runnable change = EntityActions.attributes(a, f, e);
+            if (change == null) throw SKIP;
+            return change;
+        } },
+        COMPONENTS { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            return EntityComponents.prepareAll(a, f, e, slots);
+        } },
+        MEMORIES { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
+            Runnable change = Memories.prepare(a, f, e, slots);
+            if (change == null) throw SKIP;
+            return change;
+        } },
         GAMEMODE(false) { Runnable prepare(Fields a, String f, Entity e, IntFunction<Object> slots) {
             net.minecraft.world.level.GameType mode = gameType(a, f);
             ServerPlayer p = player(e);
@@ -372,6 +386,20 @@ public final class Entities {
 
     private static final Change[] CHANGES = Change.values();
 
+    /**
+     * The fields vanilla's entity components give (variant, collar, profile, ...), after Field's own in the field
+     * list: field number FIELDS.length + i is COMPONENT_FIELDS.get(i). Read and changed by EntityComponents.java;
+     * all of them go into blueprints and modify_entity{ }.
+     */
+    private static final List<String> COMPONENT_FIELDS;
+
+    static {
+        List<String> hand = new ArrayList<>();
+        for (Field f : FIELDS) hand.add(f.name().toLowerCase(Locale.ROOT));
+        EntityComponents.handFields(hand);
+        COMPONENT_FIELDS = EntityComponents.names();
+    }
+
     static {
         for (Change c : CHANGES) {
             try {
@@ -394,6 +422,7 @@ public final class Entities {
     public static String fieldList() {
         StringJoiner out = new StringJoiner(" ");
         for (Field f : FIELDS) out.add(f.name().toLowerCase(Locale.ROOT) + "=" + f.ordinal());
+        for (int i = 0; i < COMPONENT_FIELDS.size(); i++) out.add(COMPONENT_FIELDS.get(i) + "=" + (FIELDS.length + i));
         return out.toString();
     }
 
@@ -401,7 +430,13 @@ public final class Entities {
     public static String blueprintFields() {
         StringJoiner out = new StringJoiner(" ");
         for (Change c : CHANGES) if (c.blueprint) out.add(c.key);
+        for (String name : COMPONENT_FIELDS) out.add(name);
         return out.toString();
+    }
+
+    /** The component fields' names (clientside_modify_entity{ } shows them: they are vanilla's entity data). */
+    static List<String> componentFields() {
+        return COMPONENT_FIELDS;
     }
 
     /** A slot for a Bukkit entity that is no player (players use their UUID, see ToLua.java). */
@@ -460,6 +495,10 @@ public final class Entities {
      * nil everywhere except alive, which is false. A clientside entity reads what the server last sent.
      */
     public static Object read(Object slotValue, int number) {
+        if (number >= FIELDS.length) {
+            Entity e = entity(slotValue);
+            return e == null ? null : EntityComponents.read(e, COMPONENT_FIELDS.get(number - FIELDS.length));
+        }
         Field field = FIELDS[number];
         Entity e = entity(slotValue);
         if (e == null) return field == Field.ALIVE ? Boolean.FALSE : null;
@@ -553,6 +592,8 @@ public final class Entities {
             }
             case EFFECTS -> new Wire.Tree(e instanceof LivingEntity living ? new ArrayList<Object>(living.getActiveEffects()) : new ArrayList<Object>());
             case ATTRIBUTES -> e instanceof LivingEntity living ? new Wire.Tree(attributes(living)) : null;
+            case COMPONENTS -> EntityComponents.readAll(e);
+            case MEMORIES -> Memories.read(e);
             case KILLER -> {
                 LivingEntity killer = e instanceof LivingEntity living ? living.getKillCredit() : null;
                 yield killer == null ? null : killer.getBukkitEntity();
@@ -617,11 +658,14 @@ public final class Entities {
             one.put("value", instance.getValue());
             one.put("default", holder.value().getDefaultValue());
             List<Object> modifiers = new ArrayList<>();
+            var saved = instance.getPermanentModifiers();
             for (var m : instance.getModifiers()) {
                 java.util.Map<Object, Object> mod = new java.util.LinkedHashMap<>();
                 mod.put("id", m.id().toString());
                 mod.put("amount", m.amount());
                 mod.put("operation", m.operation().getSerializedName());
+                // vanilla saves only these with the entity; the others come from equipment, effects, sprinting, ...
+                mod.put("saved", saved.contains(m));
                 modifiers.add(mod);
             }
             one.put("modifiers", modifiers);
@@ -710,6 +754,11 @@ public final class Entities {
                 if (skip != SKIP) throw skip;
             }
         }
+        for (String name : COMPONENT_FIELDS) {
+            if (!a.has(name)) continue;
+            Runnable change = EntityComponents.prepare(a, name, e, slots); // null: this entity doesn't take it
+            if (change != null) changes.add(change);
+        }
         return changes;
     }
 
@@ -717,6 +766,7 @@ public final class Entities {
     static List<String> given(Fields a) {
         List<String> out = new ArrayList<>();
         for (Change c : CHANGES) if (a.has(c.key)) out.add(c.key);
+        for (String name : COMPONENT_FIELDS) if (a.has(name)) out.add(name);
         return out;
     }
 
@@ -731,6 +781,11 @@ public final class Entities {
                 if (skip != SKIP) throw skip;
             }
         }
+        for (String name : COMPONENT_FIELDS) {
+            if (!keys.contains(name) || !a.has(name)) continue;
+            Runnable change = EntityComponents.prepare(a, name, e, slots);
+            if (change != null) changes.add(change);
+        }
         return changes;
     }
 
@@ -738,6 +793,7 @@ public final class Entities {
     private static boolean anyChange(Fields a) {
         boolean any = false;
         for (Change c : CHANGES) if (a.has(c.key)) any = true;
+        for (String name : COMPONENT_FIELDS) if (a.has(name)) any = true;
         return any;
     }
 
@@ -754,6 +810,7 @@ public final class Entities {
         if (!any) {
             List<String> all = new ArrayList<>();
             for (Change c : CHANGES) all.add(c.key);
+            all.addAll(COMPONENT_FIELDS);
             // FORMAT: modify_entity{} with nothing to change
             throw new IllegalArgumentException(MODIFY + ": nothing to change (give " + Fields.names(all) + ")");
         }

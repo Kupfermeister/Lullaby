@@ -455,20 +455,20 @@ function I.block_decl(id, a, file, line, world)
 		local one = I.blueprint_fields(a.entity)
 		-- FORMAT: register_block entity is not a blueprint or list of them
 		if one then
-			list[1] = { blueprint = one }
+			list[1] = { blueprint = I.entity_values(one) }
 		elseif type(a.entity) == "table" and debug_getmetatable(a.entity) == nil and #a.entity > 0 then
 			for i = 1, #a.entity do
 				local e = a.entity[i]
 				local bp = I.blueprint_fields(e)
 				if bp then
-					list[i] = { blueprint = bp }
+					list[i] = { blueprint = I.entity_values(bp) }
 				elseif type(e) == "table" and debug_getmetatable(e) == nil and I.blueprint_fields(e.blueprint) then
 					for k in raw_next, e do
 						if k ~= "blueprint" and k ~= "offset" and k ~= "name" then
 							error("register_block{}: entity[" .. i .. "] takes blueprint, offset and name, got " .. tostring(k), 3)
 						end
 					end
-					list[i] = { blueprint = I.blueprint_fields(e.blueprint), offset = e.offset, name = e.name }
+					list[i] = { blueprint = I.entity_values(I.blueprint_fields(e.blueprint)), offset = e.offset, name = e.name }
 				else
 					error("register_block{}: entity[" .. i .. "] must be a blueprint or { blueprint = , offset = }, got " .. I.type_name(e), 3)
 				end
@@ -798,7 +798,7 @@ function I.block_part_modify(a)
 	for key, value in raw_next, a do
 		if key ~= "entity" and key ~= "target" then fields[key] = value end
 	end
-	return J.block_part_modify(slot_of[I.world_by_id(pos[1])], pos[2], pos[3], pos[4], d[2], I.wire(fields))
+	return J.block_part_modify(slot_of[I.world_by_id(pos[1])], pos[2], pos[3], pos[4], d[2], I.wire(I.entity_values(fields)))
 end
 
 local MODIFY_BLOCK_TAKES = I.takes(0, "block", "state", "physics")

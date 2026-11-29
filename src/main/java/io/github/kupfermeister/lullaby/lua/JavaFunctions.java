@@ -89,6 +89,11 @@ final class JavaFunctions {
             io.github.kupfermeister.lullaby.nms.BreakSpeed.configure(engine.plugin(), L.toBoolean(1));
             return 0;
         });
+        // config hide_ad (true hides the built-in join message, JoinAd.java); once per load.
+        addFree(lua, "ad_config", L -> {
+            io.github.kupfermeister.lullaby.JoinAd.configure(L.toBoolean(1));
+            return 0;
+        });
         // config sound_mosaicing (the whole section as one wire table); once per load. nil, or a warning text.
         // Sound mosaicing: remove these lines to remove it (see mosaic/package-info.java).
         addFree(lua, "mosaic_config", L -> {

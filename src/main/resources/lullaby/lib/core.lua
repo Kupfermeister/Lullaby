@@ -561,6 +561,8 @@ function I.setup()
 		silent = false
 	end
 	J.silent_config(silent)
+	-- Built-in join message (JoinAd.java): only hide_ad = true hides it. Kept out of DEFAULTS and the docs on purpose.
+	J.ad_config(I.config.hide_ad == true)
 	-- Sound mosaicing (mosaic/Mosaic.java): Java checks the whole section. Remove these lines to remove the feature.
 	local mosaic = I.config.sound_mosaicing
 	local problem = J.mosaic_config(I.wire(type(mosaic) == "table" and mosaic or {}))

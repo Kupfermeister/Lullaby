@@ -100,6 +100,7 @@ public final class Lullaby extends JavaPlugin {
         BlockEngine.start(this);
         LullaBlend.start(this);
         io.github.kupfermeister.lullaby.nms.PlayerCommands.start(this); // shown_commands, allowed_commands
+        JoinAd.start(this); // built-in join message (JoinAd.java)
         getServer().getPluginManager().registerEvents(new org.bukkit.event.Listener() {
             @org.bukkit.event.EventHandler
             public void join(org.bukkit.event.player.PlayerJoinEvent e) {

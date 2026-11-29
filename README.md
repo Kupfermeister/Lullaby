@@ -1,7 +1,7 @@
 # Lullaby
 
-Lua scripting for Paper servers. You write small `.lua` files, Lullaby runs them inside the server: react to
-events, add commands, send messages, particles and sounds. It is for server owners who want their own game rules
+Lua scripting for Minecraft Paper servers. You write small `.lua` files, Lullaby runs them inside the server: react to
+events, add commands, send messages, spawn npcs, play effects and so on. It is for server owners who want their own game rules
 without writing a Java plugin, and for experts who want close-to-vanilla control without the slowness that usually
 comes with scripting.
 
@@ -28,7 +28,7 @@ The goal: at least everything Skript or Denizen can do, and much faster.
   (it says so in the console). The version is `minecraftVersion` in [gradle.properties](gradle.properties).
 - **Java 25.**
 
-**What makes it different?**
+**Unique features?**
 
 - Precise sounds: play one exact sound file instead of a random pick, for example only
   `music/game/creative/aria_math`.
@@ -44,7 +44,7 @@ The goal: at least everything Skript or Denizen can do, and much faster.
   - mannequins with human-like movement
   - full light control: set the block light and sky light level of every block
 
-## Docs
+## Docs and Guide
 
 Everything scripts can use (a beginner guide first, then every function, event and field) is on the docs site:
 **https://kupfermeister.github.io/Lullaby/**. It is built from the code on every change, so it is never older than
@@ -52,6 +52,7 @@ the code. The same text also comes as `lullaby.d.lua` for autocomplete in VS Cod
 `lullaby.md`, both made by `gradlew docs` in `build/docs`.
 
 How the plugin is built inside, and how to add to it: [ARCHITECTURE.md](ARCHITECTURE.md).
+You are welcome to contribute.
 
 ## First script
 

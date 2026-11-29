@@ -60,7 +60,7 @@ import java.util.stream.Stream;
  *   A page that stands for a list of others has "pages" (ids, space-separated) and "pagesTitle" (vanilla_goals).
  *   Generated event pages also have "sub" (their sub group), "dot" (untested | changeable | readonly | unusable) and
  *   "paper" (the address of Paper's own page for the event); their status is "generated".
- *   Recently new or changed pages have "fresh" (1 | 2 | 3: 1 is the newest change), "freshAs" (new | changed) and
+ *   Recently new or changed pages have "fresh" (1 | 2: 1 is the newest change), "freshAs" (new | changed) and
  *   "freshDate" (yyyy-mm-dd, or "not committed"); see fresh().
  */
 public final class Docs {
@@ -423,7 +423,7 @@ public final class Docs {
     // ---- fresh: recently new or changed pages ------------------------------------------------------------------
 
     /** How many docs-changing commits stay highlighted: the newest brightest, each older one dimmer. */
-    private static final int FRESH_LEVELS = 3;
+    private static final int FRESH_LEVELS = 2; // jft 2026-11-29: two, not three
     private static final String UNCOMMITTED = "0000000000000000000000000000000000000000";
 
     /**

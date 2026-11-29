@@ -20,7 +20,6 @@
   --event: #a88bd6;    /* violet: events */
   --field: #8fb8de;    /* pale blue: argument / field names */
   --warn: #e8d44d;     /* yellow: warnings (as in-game; gold is only for types) */
-  --fresh: #9c4f2b;    /* dark copper (darker than doing), white text: new or changed lately (solid: the newest change) */
   --error: #ff5555;    /* vanilla red: errors */
   /* event status dots: gray until tested and measured, then copper (on{ } can change it) or teal (read only) */
   --dot-untested: #6b7076; --dot-changeable: var(--doing); --dot-readonly: var(--reading);
@@ -117,7 +116,6 @@ ul.cols { columns: 3 180px; list-style: none; padding: 0; margin: 0; }
 .syntax .go:hover, td .go:hover { text-decoration: underline; text-underline-offset: 3px; }
 .c-doing { color: var(--doing); } .c-reading { color: var(--reading); } .c-type { color: var(--type); }
 .c-event { color: var(--event); } .c-field { color: var(--field); } .c-dim { color: var(--dim); }
-.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--dim); }
 .empty { color: var(--dim); padding: 4px 8px; }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; vertical-align: 1px;
   background: var(--dot-untested); flex: none; }
@@ -136,14 +134,14 @@ details.pkt > summary { color: var(--text); font-size: 14.5px; font-weight: 400;
 details.pkt > summary .mono { margin-right: 10px; }
 details.pkt table { margin: 0 0 8px 18px; width: calc(100% - 18px); }
 details.pkt tr.word td:first-child { padding-left: 18px; }
-/* new or changed lately (Docs.java fresh): a small filled box. Level 1 (the newest change) is solid with white text;
-   older levels are the same box with a see-through fill that blends into the background, then the mark is gone.
-   Text (jft 2026-11-22): level 2 half white, half level 1's fill, level 3 the copper of level 1's fill; a color matching the fill was too faint. */
-.fresh { display: inline-block; background: var(--fresh); color: #fff; border-radius: 3px; padding: 0 5px;
+/* new or changed lately (Docs.java fresh), two levels (jft 2026-11-29): the newest change filled in the text color,
+   the one before only outlined. No color of its own: every color already means a kind. */
+.fresh { display: inline-block; background: var(--text); color: var(--bg); border-radius: 3px; padding: 0 5px;
   margin-left: 8px; font-size: 10.5px; line-height: 16px; font-weight: 600; white-space: nowrap; vertical-align: 1px; }
-.fresh.f2 { background: color-mix(in srgb, var(--fresh) 50%, transparent); color: color-mix(in srgb, #fff 50%, var(--fresh)); }
-.fresh.f3 { background: color-mix(in srgb, var(--fresh) 25%, transparent); color: var(--fresh); }
+.fresh.f2 { background: none; color: var(--dim); box-shadow: inset 0 0 0 1px var(--dim); }
 .item .fresh { margin-left: 6px; }
+/* a complex page (BIG_CHARS below): a small page icon after its name in the list */
+.big { color: var(--dim); margin-left: 6px; }
 /* Guide pages (kind guide): running text from text: in guide.txt, see prose() below */
 .prose { border-top: 1px solid var(--line); padding: 8px 28px 20px; }
 .prose h3 { font-size: 15px; font-weight: 600; margin: 26px 0 6px; color: var(--text); }
@@ -172,13 +170,6 @@ details.pkt tr.word td:first-child { padding-left: 18px; }
     <div class="sub" id="sub">Library</div>
     <input id="q" placeholder="Search" autocomplete="off" spellcheck="false">
     <nav id="nav"></nav>
-    <div class="legend">
-      <b class="c-lua">lua</b><span class="c-doing">doing { }</span><span class="c-reading">reading ( ) . :</span>
-      <span class="c-type">type</span><span class="c-event">event</span><span class="c-field">field</span>
-    </div>
-    <div class="legend" id="dots"></div>
-    <div class="legend"><span><span class="fresh f1">new</span><span class="fresh f2">new</span><span class="fresh f3">new</span></span>
-      <span>new or changed lately: solid is the newest change, see-through ones are older</span></div>
   </aside>
   <main id="page"></main>
   <nav id="toc"></nav>
@@ -209,18 +200,26 @@ const ICON = {
   left: svg("M13 8H3M7 4L3 8l4 4"), right: svg("M3 8h10M9 4l4 4-4 4"),
   out: svg("M9 3h4v4M13 3L7 9M11 9.5V13H3V5h3.5"),  // opens another site
   edit: svg("M10.5 2.5l3 3L6 13H3v-3z"),
+  page: svg("M4 1.5h5.5l3 3v10H4zM9.5 1.5v3h3M6 8h4.5M6 10.5h4.5", "icon big"),
 };
+// A complex page gets the page icon in the list (jft 2026-11-29). The score is all its text and table rows in
+// characters; at the build of 2026-11-29 the 9 biggest pages had 6000 to 14000 and the next one 3200, so the line
+// sits in that gap. The tooltip shows each page's score.
+const BIG_CHARS = 5000;
+const bigScore = e => (e.lead || "").length + (e.text || "").length + (e.note || "").length
+  + JSON.stringify([e.args, e.props || e.fields, e.methods || [], e.tree || []]).length;
+const big = e => e.kind !== "field" && bigScore(e) >= BIG_CHARS
+  ? `<span title="complex page: ${bigScore(e)} characters">${ICON.page}</span>` : "";
 // Event status dots (Docs.java sets e.dot on generated event pages).
 const DOTS = { untested: "not tested yet", changeable: "tested, on{ } can change it", readonly: "tested, read only",
   unusable: "can't be used yet" };
 const dot = e => e.dot ? `<span class="dot ${e.dot}" title="${DOTS[e.dot]}"></span>` : "";
-// New or changed lately (Docs.java sets e.fresh 1..3, e.freshAs, e.freshDate).
+// New or changed lately (Docs.java sets e.fresh 1 or 2, e.freshAs, e.freshDate).
 // The box always says "new" (jft 2026-11-22: one small mark); whether the page is new or changed, and when, is in
 // its tooltip and, on the page itself, in dim text after the box.
 const fresh = (e, long) => e.fresh ? `<span class="fresh f${e.fresh}" title="${esc(e.freshAs)}: ${esc(e.freshDate)}">new</span>${long ? `<span class="c-dim"> ${esc(e.freshAs)} ${esc(e.freshDate)}</span>` : ""}` : "";
 // A folded group shows how many of its pages are fresh, at the brightest level among them.
 const freshCount = list => { const f = list.filter(e => e.fresh); return f.length ? `<span class="fresh f${Math.min(...f.map(e => +e.fresh))}" title="${f.length} new or changed lately">${f.length}</span>` : ""; };
-document.getElementById("dots").innerHTML = Object.entries(DOTS).map(([k, t]) => `<span><span class="dot ${k}"></span>${t}</span>`).join("");
 
 // Lua's keywords: bold, in the normal text color (kind "lua"); a keyword with its own page links to it.
 const KEYWORDS = new Set(["and","break","do","else","elseif","end","false","for","function","goto","if","in","local",
@@ -487,7 +486,7 @@ function nav() {
   // group is open is remembered in this browser only (and forgotten without error where storage is blocked).
   // A group's pages with a sub group (the generated events: Player, Block, ...) fold into sub groups, shut until
   // opened (remembered like groups) or searched.
-  const item = e => `<a class="item mono go" href="#${esc(e.id)}" data-id="${esc(e.id)}" style="color:var(${COLOR[e.kind]})">${dot(e)}<span>${esc(e.kind === "field" ? e.owner + "." + e.name : e.name).replace(/([a-z])([A-Z])/g, "$1<wbr>$2")}${fresh(e)}</span></a>`;
+  const item = e => `<a class="item mono go" href="#${esc(e.id)}" data-id="${esc(e.id)}" style="color:var(${COLOR[e.kind]})">${dot(e)}<span>${esc(e.kind === "field" ? e.owner + "." + e.name : e.name).replace(/([a-z])([A-Z])/g, "$1<wbr>$2")}${big(e)}${fresh(e)}</span></a>`;
   // A search word that is a method's name also lists the method itself under its page: "size" gives aabb:size( ),
   // which opens aabb( ) at that row.
   const words = rx ? [] : q.split(/\s+/).map(w => w.replace(/^[.:]/, "")).filter(Boolean);

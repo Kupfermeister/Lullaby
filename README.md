@@ -7,9 +7,15 @@ comes with scripting.
 
 ```lua
 -- plugins/lullaby/scripts/hello.lua
-register_command{ "hello", function(context)
-  message{ player = context.player, text = "Hello, " .. context.player.name .. "!" }
-end }
+register_command{
+  "hello",
+  function(context)
+    message{
+      player = context.player,
+      text = "Hello, " .. context.player.name .. "!"
+    }
+  end
+}
 ```
 
 **Does it fit your server?**

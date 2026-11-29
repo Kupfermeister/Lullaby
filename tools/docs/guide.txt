@@ -12,6 +12,7 @@ id: guide
 name: Welcome
 kind: guide
 group: Guide
+status: confirmed
 words: guide tutorial beginner learn introduction what is lullaby why
 lead: Lullaby runs Lua scripts inside your Paper server. This guide takes you from nothing to a working mini game. Read it in order and type every example yourself.
 text:

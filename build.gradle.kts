@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "io.github.kupfermeister"
-version = "0.1.33-SNAPSHOT"
+version = "0.1.34-SNAPSHOT"
 
 val minecraftVersion = providers.gradleProperty("minecraftVersion").get()
 val paperBuild = providers.gradleProperty("paperBuild").get()
@@ -127,6 +127,26 @@ tasks.jar {
     }
     from("LICENSE")
 }
+
+// The newest plugin jar also lies in the repo's root, next to src/, so it can be downloaded from the GitHub page
+// (committed with every build). Only one: older lullaby-*.jar there are removed. Goes away once Lullaby is on Modrinth.
+abstract class JarToRepo : DefaultTask() {
+    @get:InputFile abstract val jar: RegularFileProperty
+    @get:OutputFile abstract val target: RegularFileProperty
+
+    @TaskAction
+    fun copy() {
+        val out = target.get().asFile
+        out.parentFile.listFiles { f -> f.name.startsWith("lullaby-") && f.name.endsWith(".jar") && f != out }
+            ?.forEach { it.delete() }
+        jar.get().asFile.copyTo(out, overwrite = true)
+    }
+}
+val jarToRepo = tasks.register<JarToRepo>("jarToRepo") {
+    jar = tasks.jar.flatMap { it.archiveFile }
+    target = layout.projectDirectory.file(tasks.jar.get().archiveFileName.get())
+}
+tasks.jar { finalizedBy(jarToRepo) }
 
 // ---- Test server in run/ (git-ignored) ----
 

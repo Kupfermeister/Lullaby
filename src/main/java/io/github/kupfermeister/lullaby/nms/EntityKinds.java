@@ -88,9 +88,8 @@ public final class EntityKinds {
 
     /** The motor's values; null fields keep vanilla's. */
     record Motor(Boolean canOpenDoors, Boolean canPassDoors, Boolean canFloat, Boolean canWalkOverFences,
-                 Map<PathType, Float> malus, Float maxVisitedNodesMultiplier, Float requiredPathLength,
-                 Float maxHeadRotationRelativeToBody) {
-        static final Motor NONE = new Motor(null, null, null, null, Map.of(), null, null, null);
+                 Map<PathType, Float> malus, Float maxVisitedNodesMultiplier, Float requiredPathLength) {
+        static final Motor NONE = new Motor(null, null, null, null, Map.of(), null, null);
 
         boolean empty() {
             return this.equals(NONE);
@@ -102,8 +101,7 @@ public final class EntityKinds {
             m.putAll(child.malus);
             return new Motor(or(child.canOpenDoors, canOpenDoors), or(child.canPassDoors, canPassDoors),
                     or(child.canFloat, canFloat), or(child.canWalkOverFences, canWalkOverFences), m,
-                    or(child.maxVisitedNodesMultiplier, maxVisitedNodesMultiplier), or(child.requiredPathLength, requiredPathLength),
-                    or(child.maxHeadRotationRelativeToBody, maxHeadRotationRelativeToBody));
+                    or(child.maxVisitedNodesMultiplier, maxVisitedNodesMultiplier), or(child.requiredPathLength, requiredPathLength));
         }
 
         private static <T> T or(T a, T b) {
@@ -187,13 +185,11 @@ public final class EntityKinds {
             // FORMAT: motor on a carrier that has none
             if (!mobCarrier && !mannequin) throw new IllegalArgumentException(WHAT + ": motor: a " + carrier.toShortString()
                     + " has no motor (only mobs and mannequins move by themselves)");
-            motor = motor.then(motor(m, mannequin));
+            motor = motor.then(motor(m));
         }
         a.has("id");
         a.done();
-        if ((motor.canOpenDoors() != null || motor.canPassDoors() != null || motor.canFloat() != null
-                || motor.canWalkOverFences() != null || !motor.malus().isEmpty() || motor.maxVisitedNodesMultiplier() != null
-                || motor.requiredPathLength() != null) && mannequin && brain == null) {
+        if (!motor.empty() && mannequin && brain == null) {
             // FORMAT: navigation values on a mannequin without brain
             throw new IllegalArgumentException(WHAT + ": motor: a mannequin walks only with a brain, so its path values need brain = ");
         }
@@ -255,7 +251,7 @@ public final class EntityKinds {
         return t;
     }
 
-    private static Motor motor(Fields m, boolean mannequin) {
+    private static Motor motor(Fields m) {
         Boolean open = m.has("can_open_doors") ? m.bool("can_open_doors", false) : null;
         Boolean pass = m.has("can_pass_doors") ? m.bool("can_pass_doors", false) : null;
         Boolean flt = m.has("can_float") ? m.bool("can_float", false) : null;
@@ -276,15 +272,8 @@ public final class EntityKinds {
         }
         Float visited = m.has("max_visited_nodes_multiplier") ? (float) m.number("max_visited_nodes_multiplier", 1) : null;
         Float length = m.has("required_path_length") ? (float) m.number("required_path_length", 16) : null;
-        Float head = null;
-        if (m.has("max_head_rotation_relative_to_body")) {
-            // FORMAT: a mannequin-only motor value on a mob carrier
-            if (!mannequin) throw new IllegalArgumentException(m.what() + ": max_head_rotation_relative_to_body is for mannequin carriers"
-                    + " (a mob turns its body with its body rotation control instead)");
-            head = (float) m.number("max_head_rotation_relative_to_body", 50);
-        }
         m.done();
-        return new Motor(open, pass, flt, fences, Map.copyOf(malus), visited, length, head);
+        return new Motor(open, pass, flt, fences, Map.copyOf(malus), visited, length);
     }
 
     /** The load ended: the declared kinds replace the old ones, and every loaded mob of a changed kind is redone. */
@@ -465,13 +454,6 @@ public final class EntityKinds {
                 broken = true; // stays a plain mannequin until the kinds change (a reload)
                 problem(k.id(), t);
             }
-        }
-
-        @Override
-        protected float getMaxHeadRotationRelativeToBody() {
-            Kind k = kind();
-            Float v = k == null ? null : k.motor().maxHeadRotationRelativeToBody();
-            return v != null ? v : super.getMaxHeadRotationRelativeToBody();
         }
     }
 

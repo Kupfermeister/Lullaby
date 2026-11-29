@@ -268,7 +268,8 @@ has to be marked by hand. The GitHub job checks out the whole history for this.
 ## Build and test
 
 - `gradlew build` builds `build/libs/lullaby-<version>.jar` and copies it to `run/plugins` (older Lullaby jars there
-  are removed). The first build takes a few minutes: paperweight sets up the Minecraft sources once. The build also
+  are removed) and to the repo's root next to `src/` (task `jarToRepo`, older ones removed; committed with every
+  build so the GitHub page carries the newest jar, until Lullaby is on Modrinth). The first build takes a few minutes: paperweight sets up the Minecraft sources once. The build also
   downloads vanilla's `sounds.json` (about 600 KB, SHA-1 checked) from Mojang once per Minecraft version and packs
   it into the jar (task `downloadSounds`): the server jar has none, and `sound_seed()` needs it.
 - `gradlew runServer` builds, downloads the Paper jar named in `gradle.properties` once (SHA-256 checked) and starts a

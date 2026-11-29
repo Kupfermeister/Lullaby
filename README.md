@@ -14,9 +14,10 @@ end }
 
 **Does it fit your server?**
 
-I focus on adding at minimum all functionality Skript or Denizen has and making it very fast.
+The goal: at least everything Skript or Denizen can do, and much faster.
 
-- **Not released yet.** There are no downloads; you build the jar yourself (below). Things still change.
+- **Not finished yet.** Things still change. The newest jar is `lullaby-<version>.jar` next to the `src` folder in
+  this repo, or you build it yourself (below).
 - **Paper 26.3 only.** Lullaby runs only on the exact Minecraft version it was built for, and stays off on any other
   (it says so in the console). The version is `minecraftVersion` in [gradle.properties](gradle.properties).
 - **Java 25.**
@@ -55,8 +56,17 @@ in `scripts/` and its folders loads; a file whose name starts with `--` is skipp
 the [beginner guide](https://kupfermeister.github.io/Lullaby/#guide) on the docs site.
 
 ## Commands
-/lullaby info|reload|run|data|blenderbridge
-/lul (short version for /lullaby reload)
+
+All for ops only (permissions `lullaby.*`).
+
+- `/lullaby reload`: loads all scripts again. `/lul` is short for it.
+- `/lullaby version`: shows the Lullaby version.
+- `/lullaby run <lua>`: runs Lua as yourself (every use is logged).
+- `/lullaby data server|world|chunk`: shows the scripts' saved data.
+- `/lullaby profile start|stop`: measures how long the scripts take.
+- `/lullaby silent`: shows errors that scripts silenced; `clear` empties the list.
+- `/lullaby blenderbridge`: connects Blender (LullaBlend) to your builds.
+- `/lullaby mosaic play|stop`: plays a sound mosaic.
 
 ## License
 

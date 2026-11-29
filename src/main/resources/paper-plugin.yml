@@ -1,7 +1,7 @@
 # Paper's newer plugin kind: keeps the early bootstrap step open for registry content later.
-# `name` is the plugin id and the data folder name (plugins/lullaby/).
-# The dollar placeholders are filled in by Gradle (processResources in build.gradle.kts).
-name: lullaby
+# `name` is the plugin id (shown in /plugins) and the data folder name (plugins/Lullaby/; on Windows the same
+# folder as plugins/lullaby). The dollar placeholders are filled in by Gradle (processResources in build.gradle.kts).
+name: Lullaby
 version: '${version}'
 main: io.github.kupfermeister.lullaby.Lullaby
 # STARTUP: on before the worlds load, so each world reads chunks with Lullaby's codec (custom blocks); the scripts

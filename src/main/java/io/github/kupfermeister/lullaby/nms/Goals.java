@@ -1,7 +1,6 @@
 package io.github.kupfermeister.lullaby.nms;
 
 import io.github.kupfermeister.lullaby.debug.SilentErrors;
-import io.github.kupfermeister.lullaby.lua.Wire;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.classfile.ClassFile;
@@ -427,75 +426,77 @@ public final class Goals {
     }
 
     /**
-     * Reads "goals = { remove = , change = , add = }" (or target_goals) and checks it against {@code body}, a throwaway
-     * of the brain's base with every earlier edit applied: keys must exist there, settings must fit. Changes nothing.
+     * Reads "goals = { [key] = false | { priority = , settings ... } }" (or target_goals) and checks it against
+     * {@code body}, a throwaway of the brain's base with every earlier edit applied. One map, one rule (jft
+     * 2026-11-29): a key the base has is changed (false: removed), a key it hasn't is added; "#2" after a key the base
+     * has once adds a second one. Settings must fit. Changes nothing.
      */
     static ListEdit read(Fields list, GoalSelector selector, Mob body) {
         catalog();
         LinkedHashMap<String, WrappedGoal> have = listed(selector);
         List<String> remove = new ArrayList<>();
-        if (list.has("remove")) {
-            for (Object o : list.list("remove")) {
-                if (!(o instanceof String s)) throw list.wrong("remove", "a list of goal keys", o);
-                String k = fullKey(s);
-                if (!have.containsKey(k)) throw noGoal(list.what() + ": remove", s, have.keySet());
-                remove.add(k);
-            }
-        }
         List<Change> change = new ArrayList<>();
-        Fields ch = list.table("change");
-        if (ch != null) {
-            for (Map.Entry<Object, Object> e : new ArrayList<>(ch.entries().entrySet())) {
-                if (!(e.getKey() instanceof String s)) throw list.wrong("change", "goal keys with a table each", e.getKey());
-                String k = fullKey(s);
-                WrappedGoal w = have.get(k);
-                if (w == null) throw noGoal(list.what() + ": change", s, have.keySet());
-                Fields g = ch.table(s);
-                if (g == null) throw ch.wrong(s, "a table { ... }", e.getValue());
-                int priority = g.has("priority") ? g.whole("priority", 0) : -1;
-                Map<String, java.lang.reflect.Field> settable = new LinkedHashMap<>();
-                for (java.lang.reflect.Field f : fields(w.getGoal().getClass())) {
-                    if (writable(f.getGenericType())) settable.putIfAbsent(snake(f.getName()), f);
-                }
-                Map<java.lang.reflect.Field, Object> values = new LinkedHashMap<>();
-                for (Map.Entry<String, java.lang.reflect.Field> f : settable.entrySet()) {
-                    if (!g.has(f.getKey())) continue;
-                    values.put(f.getValue(), value(g, f.getKey(), g.raw(f.getKey()), f.getValue().getGenericType()));
-                }
-                List<String> takes = new ArrayList<>(settable.keySet());
-                takes.add("priority");
-                g.only(takes);
-                change.add(new Change(k, priority, values));
-            }
-        }
         List<Add> add = new ArrayList<>();
-        if (list.has("add")) {
-            List<Object> entries = list.list("add");
-            for (int i = 0; i < entries.size(); i++) {
-                Object o = entries.get(i);
-                if (!(o instanceof Wire.Table t) || t.kind >= 0) throw list.wrong("add[" + (i + 1) + "]", "a table { goal = , priority = , ... }", o);
-                Fields g = new Fields(list.what() + ": add[" + (i + 1) + "]", t);
-                add.add(readAdd(g, body));
+        for (Map.Entry<Object, Object> e : new ArrayList<>(list.entries().entrySet())) {
+            // FORMAT: a goals key that is no text
+            if (!(e.getKey() instanceof String s)) throw new IllegalArgumentException(list.what() + ": keys are goal keys like "
+                    + "[\"minecraft:panic_goal\"], got " + Fields.got(e.getKey()));
+            String k = fullKey(s);
+            WrappedGoal w = have.get(k);
+            Object v = e.getValue();
+            if (Boolean.FALSE.equals(v)) {
+                if (w == null) throw noGoal(list.what() + ": " + s + " = false", s, have.keySet());
+                remove.add(k);
+                list.has(s);
+                continue;
             }
+            Fields g = list.table(s);
+            if (g == null) throw list.wrong(s, "false (remove it) or a table { priority = , settings ... }", v);
+            if (w != null) change.add(readChange(g, k, w));
+            else add.add(readAdd(g, s, k, have.keySet(), body));
         }
         list.done();
         return new ListEdit(remove, change, add);
     }
 
-    private static Add readAdd(Fields g, Mob body) {
-        String given = g.text("goal", null);
-        if (given == null) g.required("goal", "a goal key like \"minecraft:panic_goal\"");
-        String k = fullKey(given);
-        GoalClass gc = byKey.get(k);
-        // FORMAT: add of a goal key that doesn't exist
+    /** The fields of a goal class a script can change, by setting name. */
+    private static Map<String, java.lang.reflect.Field> settable(Class<?> type) {
+        Map<String, java.lang.reflect.Field> out = new LinkedHashMap<>();
+        for (java.lang.reflect.Field f : fields(type)) {
+            if (writable(f.getGenericType())) out.putIfAbsent(snake(f.getName()), f);
+        }
+        return out;
+    }
+
+    private static Change readChange(Fields g, String k, WrappedGoal w) {
+        int priority = g.has("priority") ? g.whole("priority", 0) : -1;
+        Map<String, java.lang.reflect.Field> settable = settable(w.getGoal().getClass());
+        Map<java.lang.reflect.Field, Object> values = new LinkedHashMap<>();
+        for (Map.Entry<String, java.lang.reflect.Field> f : settable.entrySet()) {
+            if (!g.has(f.getKey())) continue;
+            values.put(f.getValue(), value(g, f.getKey(), g.raw(f.getKey()), f.getValue().getGenericType()));
+        }
+        List<String> takes = new ArrayList<>(settable.keySet());
+        takes.add("priority");
+        g.only(takes);
+        return new Change(k, priority, values);
+    }
+
+    /** A key the brain doesn't have: a new goal. given is the key as written, k its full form. */
+    private static Add readAdd(Fields g, String given, String k, Set<String> have, Mob body) {
+        // "minecraft:tempt_goal #2": a second one of a goal the brain has; "(items)" only names goals that exist
+        String head = k.replaceFirst(" #\\d+$", "");
+        GoalClass gc = head.indexOf(' ') < 0 ? byKey.get(head) : null;
+        // FORMAT: a goals key that is neither the brain's nor a vanilla goal
         if (gc == null) {
-            List<String> close = Fields.closeNames(k, byKey.keySet());
-            throw new IllegalArgumentException(g.what() + ": goal: there is no vanilla goal \"" + given + "\""
+            List<String> close = Fields.closeNames(head, byKey.keySet());
+            throw new IllegalArgumentException(g.what() + ": this brain has no goal \"" + given + "\" (it has "
+                    + (have.isEmpty() ? "none" : Fields.names(have)) + ") and there is no vanilla goal of that name to add"
                     + (close.isEmpty() ? "" : " (close: " + Fields.names(close) + ")"));
         }
         int priority = g.whole("priority", 0);
         Set<String> given_ = new HashSet<>();
-        for (Object key : g.entries().keySet()) if (key instanceof String s && !s.equals("goal") && !s.equals("priority")) given_.add(s);
+        for (Object key : g.entries().keySet()) if (key instanceof String s && !s.equals("priority")) given_.add(s);
         Ctor chosen = null;
         for (Ctor c : gc.ctors()) {
             if (new HashSet<>(c.names()).equals(given_) && c.types().stream().allMatch(Goals::writable)) {
@@ -507,27 +508,26 @@ public final class Goals {
             StringJoiner ways = new StringJoiner(", ");
             for (Ctor c : gc.ctors()) if (c.types().stream().allMatch(Goals::writable)) ways.add(c.describe());
             // FORMAT: add with settings that fit none of the goal's constructors
-            throw new IllegalArgumentException(g.what() + ": " + k + " takes " + (ways.length() == 0
+            throw new IllegalArgumentException(g.what() + ": " + head + " takes " + (ways.length() == 0
                     ? "no settings a script can give (it needs values only Java has)"
                     : "these settings, exactly one way: " + ways) + "; got (" + String.join(", ", given_) + ")");
         }
         Class<?> bodyType = chosen.ctor().getParameterTypes()[0];
         // FORMAT: a goal that needs another kind of body than the brain has
-        if (!bodyType.isInstance(body)) throw new IllegalArgumentException(g.what() + ": " + k + " needs a "
+        if (!bodyType.isInstance(body)) throw new IllegalArgumentException(g.what() + ": " + head + " needs a "
                 + snake(bodyType.getSimpleName()) + " body, and this brain's body is a " + EntityType.getKey(body.getType()).getPath());
         Object[] settings = new Object[chosen.names().size()];
         for (int i = 0; i < settings.length; i++) {
             String name = chosen.names().get(i);
             settings[i] = value(g, name, g.raw(name), chosen.types().get(i));
         }
-        g.has("goal");
         g.has("priority");
         g.done();
-        return new Add(k, priority, chosen, settings);
+        return new Add(head, priority, chosen, settings);
     }
 
     private static IllegalArgumentException noGoal(String what, String given, Set<String> have) {
-        // FORMAT: remove/change of a goal the brain doesn't have
+        // FORMAT: removing (= false) a goal the brain doesn't have
         return new IllegalArgumentException(what + ": this brain has no goal \"" + given + "\" (it has "
                 + (have.isEmpty() ? "none" : Fields.names(have)) + ")");
     }
@@ -568,6 +568,51 @@ public final class Goals {
                 throw new IllegalArgumentException("register_entity{}: " + a.key() + " couldn't be made: " + cause.getMessage(), cause);
             }
         }
+    }
+
+    // ---- the list for the docs ----
+
+    /** A setting's kind as one short word for goals.txt: number, whole, boolean, items, entity:<class>. */
+    private static String kindWord(Type t) {
+        if (isItemTest(t)) return "items";
+        Class<?> bound = entityClassBound(t);
+        if (bound != null) return "entity:" + snake(bound.getSimpleName());
+        Class<?> c = (Class<?>) t;
+        if (c == boolean.class || c == Boolean.class) return "boolean";
+        if (c == int.class || c == Integer.class || c == long.class || c == Long.class) return "whole";
+        return "number";
+    }
+
+    /**
+     * Writes goals.txt (read by tools/docs/Docs.java): every goal of the catalog with the ways to add it and the
+     * settings to change, then vanilla's path types for the motor's pathfinding_malus with their default cost. Run at
+     * build by tools/goals/GoalList.java with the server's classes; no server runs, so only class files are read.
+     */
+    public static void writeList(Path out, String header) throws IOException {
+        catalog();
+        List<String> lines = new ArrayList<>(header.lines().toList());
+        for (GoalClass gc : byKey.values()) {
+            List<String> ways = new ArrayList<>();
+            Set<String> bodies = new java.util.TreeSet<>();
+            for (Ctor c : gc.ctors()) {
+                if (!c.types().stream().allMatch(Goals::writable)) continue;
+                StringJoiner w = new StringJoiner(",");
+                for (int i = 0; i < c.names().size(); i++) w.add(c.names().get(i) + "=" + kindWord(c.types().get(i)));
+                ways.add(w.toString());
+                bodies.add(snake(c.ctor().getParameterTypes()[0].getSimpleName()));
+            }
+            StringJoiner change = new StringJoiner(",");
+            for (Map.Entry<String, java.lang.reflect.Field> f : settable(gc.type()).entrySet()) {
+                change.add(f.getKey() + "=" + kindWord(f.getValue().getGenericType()));
+            }
+            lines.add("goal\t" + gc.key() + "\t" + (bodies.isEmpty() ? "-" : String.join(",", bodies)) + "\t" + gc.type().getName());
+            for (String w : ways) lines.add("\tadd\t" + w);
+            lines.add("\tchange\t" + change);
+        }
+        for (net.minecraft.world.level.pathfinder.PathType p : net.minecraft.world.level.pathfinder.PathType.values()) {
+            lines.add("path\t" + p.name().toLowerCase(Locale.ROOT) + "\t" + p.getMalus());
+        }
+        java.nio.file.Files.write(out, lines, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     /** Every goal key of the catalog (for the docs' copy guide later and for errors). */

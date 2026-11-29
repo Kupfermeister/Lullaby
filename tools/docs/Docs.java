@@ -111,6 +111,7 @@ public final class Docs {
         checkTreeFrom(entries);
         String minecraft = minecraftVersion();
         events(entries, minecraft);
+        goals(entries);
         checkExpertRows(entries);
         fresh(entries);
         objects(entries);
@@ -560,6 +561,110 @@ public final class Docs {
         System.exit(1);
     }
 
+    // ---- vanilla goals and path types: two generated pages for register_entity{ } ---------------------------------
+
+    private static final String GOALS_FILE = "tools/docs/goals.txt";
+
+    /** A goals.txt kind word as a script writer reads it. */
+    private static String goalKind(String k) {
+        return switch (k) {
+            case "number" -> "number";
+            case "whole" -> "whole number";
+            case "boolean" -> "true/false";
+            case "items" -> "item ids, \"#tags\" or a list";
+            default -> k.startsWith("entity:") ? "entity id, a " + k.substring(7) : k;
+        };
+    }
+
+    /** "a=number,b=whole" as "a (number), b (whole number)"; empty as "nothing". */
+    private static String goalSettings(String list) {
+        if (list.isEmpty()) return "nothing";
+        StringJoiner j = new StringJoiner(", ");
+        for (String s : list.split(",")) {
+            int eq = s.indexOf('=');
+            j.add(s.substring(0, eq) + " (" + goalKind(s.substring(eq + 1)) + ")");
+        }
+        return j.toString();
+    }
+
+    /**
+     * Adds the pages vanilla_goals (one row per goal: what it can be added to, the ways to add it, what can be changed)
+     * and path_types (one row per path type with vanilla's default cost), from goals.txt (GoalList.java). Both carry
+     * "list" so VS Code's definitions leave them out (they are no functions).
+     */
+    private static void goals(Map<String, Entry> entries) throws IOException {
+        List<String> lines = Files.readAllLines(Path.of(GOALS_FILE), StandardCharsets.UTF_8);
+        TreeMap<String, String[]> goals = new TreeMap<>();
+        List<String[]> paths = new ArrayList<>();
+        String[] goal = null; // key, bodies, add ways (joined by " | "), change
+        for (String line : lines) {
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            String[] p = line.split("\t", -1);
+            switch (p[0]) {
+                case "goal" -> {
+                    goal = new String[]{p[1], p[2], "", ""};
+                    goals.put(p[1], goal);
+                }
+                case "path" -> paths.add(p);
+                case "" -> {
+                    if (p[1].equals("add")) goal[2] += (goal[2].isEmpty() ? "" : " | ") + "(" + goalSettings(p[2]) + ")";
+                    else goal[3] = goalSettings(p[2]);
+                }
+                default -> throw new IllegalStateException(GOALS_FILE + ": unknown line " + line);
+            }
+        }
+        Entry g = listPage("vanilla_goals", "vanilla goals",
+                "brain = { goals = { [\"minecraft:panic_goal\"] = { priority = 1, speed_modifier = 1.25 } } }",
+                "Every vanilla goal, read from the server's own classes. In a register_entity{ } brain, goals and "
+                        + "target_goals are one map: a key the base mob already has is changed (its settings below under "
+                        + "Change), false removes it, and a key it doesn't have is added (with exactly one of the ways "
+                        + "under Add, and priority: a lower number wins). On: the bodies a goal can be added to (the "
+                        + "brain's base must be one of them or below it: pig is an animal, a pathfinder_mob and a mob).",
+                "Which goals each mob has from the start isn't listed here: vanilla makes them only for a real mob. "
+                        + "A wrong key's error lists the keys the brain has. Change lists every field of the goal a "
+                        + "script can write, also the ones vanilla changes itself while the goal runs (timers, targets).",
+                "goal ai brain pathfinding vanilla mob");
+        for (String[] r : goals.values()) {
+            String text = "On: " + (r[1].equals("-") ? "nothing (it needs values only Java has, so it can't be added; a mob that has it can change it)"
+                    : r[1].replace(",", ", ")) + ". Add: " + (r[2].isEmpty() ? "can't be added" : r[2].replace(" | ", " or "))
+                    + ". Change: " + r[3] + ".";
+            g.args().add(new String[]{r[0], "table · false", text});
+        }
+        entries.put(g.id(), g);
+        Entry p = listPage("path_types", "path types",
+                "motor = { pathfinding_malus = { water = -1, fence = 0 } }",
+                "Every vanilla path type, the keys of register_entity{ motor = { pathfinding_malus = } }: how much a "
+                        + "path through that kind of block costs. -1: never, 0: free, more: avoided (a path takes it only "
+                        + "when the way around costs more). The number shown is vanilla's own default for every mob; "
+                        + "some mobs change a few for themselves (a strider likes lava).",
+                null, "path pathfinding malus motor water lava fence door navigation");
+        for (String[] r : paths) p.args().add(new String[]{r[1], "number", "vanilla's default: " + r[2].replaceFirst("\\.0$", "")});
+        entries.put(p.id(), p);
+    }
+
+    private static Entry listPage(String id, String name, String syntax, String lead, String note, String words) {
+        Map<String, String> f = new LinkedHashMap<>();
+        f.put("id", id);
+        f.put("name", name);
+        f.put("kind", "reading");
+        f.put("group", "Entities");
+        f.put("syntax", syntax);
+        f.put("lead", lead);
+        if (note != null) f.put("note", note);
+        f.put("status", "generated");
+        f.put("words", words);
+        f.put("src", GOALS_FILE);
+        f.put("list", "1");
+        Entry e = new Entry(f, new ArrayList<>(), new ArrayList<>(), new LinkedHashSet<>(), new LinkedHashSet<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+        e.expert().add(new String[]{"Thread", "main thread, like every script"});
+        e.expert().add(new String[]{"Cost", "nothing: a list; reading vanilla's goal classes costs once per server run (see register_entity)"});
+        e.expert().add(new String[]{"Under the hood", "generated at build by tools/goals/GoalList.java through nms/Goals.java, the same code the plugin checks with"});
+        e.expert().add(new String[]{"Can fail", "see register_entity"});
+        e.expert().add(new String[]{"Reload", "see register_entity"});
+        e.expert().add(new String[]{"Time limit", "see register_entity"});
+        return e;
+    }
+
     /** p: name, Java class, sub group, flags. */
     private static Entry eventEntry(String[] p, int line, String minecraft) {
         Map<String, String> f = new LinkedHashMap<>();
@@ -833,7 +938,7 @@ public final class Docs {
             else if (kind.equals("java")) section = "Java";
             else if (kind.equals("field")) section = "Fields";
             else if (group.equals("Lua") || group.equals("Java door")) section = group;
-            else if (kind.equals("doing")) section = id.startsWith("register_") ? "Registries" : "Actions";
+            else if (kind.equals("doing") || f.containsKey("list")) section = id.startsWith("register_") || f.containsKey("list") ? "Registries" : "Actions";
             else if (kind.equals("type") || PROPS.containsKey(id)) section = "Types";
             else section = "Functions";
             if (!section.equals(group)) f.put("topic", group);
@@ -992,7 +1097,7 @@ public final class Docs {
         // Classes first, each followed by a blank line, so none is bound to the function of the same name below.
         Set<String> classes = new TreeSet<>();
         for (Entry e : list) {
-            if (e.f().containsKey("sub")) continue;
+            if (e.f().containsKey("sub") || e.f().containsKey("list")) continue;
             if (!e.fields().isEmpty() || !e.methods().isEmpty()) classes.add(e.id());
             List<String> words = new ArrayList<>();
             for (String[] a : e.args()) words.add(a[1]);
@@ -1036,7 +1141,7 @@ public final class Docs {
         Set<String> tables = new HashSet<>(); // "java" of java.class: declared once, before its first function
         for (Entry e : list) {
             String kind = e.f().get("kind");
-            if (kind.equals("java") || kind.equals("type") || kind.equals("field") || kind.equals("lua") || kind.equals("guide") || e.f().containsKey("sub")) continue;
+            if (kind.equals("java") || kind.equals("type") || kind.equals("field") || kind.equals("lua") || kind.equals("guide") || e.f().containsKey("sub") || e.f().containsKey("list")) continue;
             b.append('\n');
             int dot = e.id().indexOf('.');
             if (dot > 0 && tables.add(e.id().substring(0, dot))) b.append(e.id(), 0, dot).append(" = {}\n");
@@ -1046,7 +1151,8 @@ public final class Docs {
                 b.append("---@class lullaby.").append(e.id()).append("_args\n");
                 for (String[] a : e.args())
                     for (String n : a[0].replace("?", "").split("/"))
-                        b.append("---@field ").append(n.trim().matches("\\d+") ? "[" + n.trim() + "]" : n.trim()).append("? ").append(luaType(a[1])).append(' ').append(a[2]).append('\n');
+                        // "motor.can_float": a field inside a table argument, documented on its own row, not a field here
+                        if (!n.contains(".")) b.append("---@field ").append(n.trim().matches("\\d+") ? "[" + n.trim() + "]" : n.trim()).append("? ").append(luaType(a[1])).append(' ').append(a[2]).append('\n');
                 b.append("---@param args lullaby.").append(e.id()).append("_args\n");
                 appendReturn(b, e);
                 b.append("function ").append(e.id()).append("(args) end\n");

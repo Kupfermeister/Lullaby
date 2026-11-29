@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "io.github.kupfermeister"
-version = "0.1.40-SNAPSHOT"
+version = "0.1.41-SNAPSHOT"
 
 val minecraftVersion = providers.gradleProperty("minecraftVersion").get()
 val paperBuild = providers.gradleProperty("paperBuild").get()
@@ -104,6 +104,24 @@ val eventList = tasks.register<JavaExec>("events") {
     inputs.files(paperApiJar)
     outputs.file(eventsFile)
     args(listOf(eventsFile.asFile.path) + paperApiJar.get().files.map { it.path })
+}
+
+// `gradlew goals`: writes tools/docs/goals.txt, every vanilla goal a register_entity{ } brain can take and the
+// motor's path types, through the plugin's own nms/Goals.java (tools/goals/GoalList.java runs it with the server's
+// classes; no server starts). Part of every build (the docs need it); in the repo because the docs site reads it.
+val goalsFile = layout.projectDirectory.file("tools/docs/goals.txt")
+val goalList = tasks.register<JavaExec>("goals") {
+    // only the compiled classes, not the resources: processResources needs the docs, which need this list
+    classpath = files(sourceSets.main.get().output.classesDirs, configurations.compileClasspath, configurations.runtimeClasspath)
+    dependsOn(tasks.compileJava)
+    mainClass = file("tools/goals/GoalList.java").path
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    workingDir = temporaryDir
+    inputs.file("tools/goals/GoalList.java")
+    inputs.files(sourceSets.main.get().output.classesDirs)
+    inputs.files(configurations.compileClasspath)
+    outputs.file(goalsFile)
+    args(goalsFile.asFile.path)
 }
 
 tasks.processResources {
@@ -210,6 +228,7 @@ tasks.register<JavaExec>("runServer") {
 // The GitHub job .github/workflows/docs.yml runs the same program on every push and publishes the site.
 val docs = tasks.register<JavaExec>("docs") {
     dependsOn(eventList) // the event pages come from events.txt
+    dependsOn(goalList) // the pages vanilla_goals and path_types come from goals.txt
     classpath = files() // Docs.java is one file: Java runs it straight from the source
     mainClass = "tools/docs/Docs.java"
     javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }

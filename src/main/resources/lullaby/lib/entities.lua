@@ -671,13 +671,23 @@ name: register_entity{ }
 kind: doing
 group: Entities
 words: custom entity new mob kind npc ai brain goals pathfinding motor navigation mannequin carrier behave behaviour wander pig villager
-syntax: register_entity{ id = text, from = text, carrier = text, brain = text | { base = text, goals = { remove = , change = , add = }, target_goals = { ... } }, motor = { ... } }
+syntax: register_entity{ id = text, from = text, carrier = text, brain = text | { base = text, goals = { [key] = false | { ... } }, target_goals = { ... } }, motor = { ... } }
 lead: Declares a kind of entity: what every one of them is. A new kind has its own id ("lullaby:wanderer") and is made with summon{ type = "lullaby:wanderer" } or a blueprint of that type; it is a real entity of its carrier, saved as the carrier (removing Lullaby leaves a plain carrier). A vanilla id ("pig") changes every entity of that type. How one of them starts (name, health, equipment) is a blueprint{ }, not part of the kind. Every brain and motor field is vanilla's own: its goals and its settable values, by vanilla's names.
 arg: id | text | "namespace:name" for a new kind; a vanilla id ("pig", "mannequin") to change every entity of that type.
 arg: from? | text | Starts from a kind declared above (its carrier, brain and motor); the fields given here change it. A brain table without base adds its edits after the parent's.
 arg: carrier? | text | New kinds only (needed unless from gives it): the vanilla entity it really is, like "mannequin" or "pig". Its own behaviour stays (a pig carrier breeds, takes saddles); the brain decides how it moves.
-arg: brain? | text · table | Vanilla's goals of a mob. Text: that mob's brain as it is ("pig"). A table: base (the mob whose goals it starts from; default: a mob carrier's own), then goals and target_goals (vanilla's two goal lists: what to do, and whom to attack), each with remove = { keys }, change = { [key] = { priority = , setting = value, ... } } and add = { { goal = key, priority = , settings ... } }. Keys are vanilla's goal class names: "minecraft:panic_goal"; two goals of one kind are told apart by their items ("minecraft:tempt_goal (carrot, potato, beetroot)") or their order ("#2"); a wrong key lists the keys the brain has. Settings are vanilla's own names (constructor parameters to add, fields to change: speed_modifier, look_distance, ...): numbers, true/false, an entity id ("zombie", "player") and item tests (item ids, "#tags" or a list of them). A mob carrier takes only its own type's brain so far; a mannequin carrier takes any mob's.
-arg: motor? | table | Vanilla's settable values of how it moves: can_open_doors, can_pass_doors, can_float, can_walk_over_fences (true/false), pathfinding_malus = { path_type = cost } (vanilla's path types, like water = 8: -1 never, 0 free, more: avoided), max_visited_nodes_multiplier and required_path_length (how far it searches a path). How far a mannequin's head turns before its body follows can't be set: each player's game turns the body by itself with vanilla's own value (the server never sends a body turn).
+arg: brain? | text · table | What it decides to do: vanilla's goals of a mob. Text: that mob's brain as it is ("pig"). A table: the fields brain.base, brain.goals and brain.target_goals below. A mob carrier takes only its own type's brain so far; a mannequin carrier takes any mob's.
+arg: brain.base? | text | The mob whose goals it starts from, as that mob gets them from vanilla ("pig"). Default: a mob carrier's own type; a mannequin needs it (or from = gives it).
+arg: brain.goals? | table | What to do (vanilla's goalSelector): one map from goal key to false or a table. A key the base has: false removes it, a table changes it (priority = and the goal's settings under Change on the vanilla goals page). A key it doesn't have: added, with priority = (a lower number wins; default 0) and exactly one of the goal's ways under Add. Keys are vanilla's goal class names, "minecraft:" may be left out: "minecraft:panic_goal"; two goals of one kind in the base are told apart by their items ("minecraft:tempt_goal (carrot, potato, beetroot)") or their order ("#2"), and "#2" after a goal the base has once adds a second one. A wrong key lists the keys the brain has. Every goal and its settings: the vanilla goals page.
+arg: brain.target_goals? | table | Whom to attack (vanilla's targetSelector): the same map as brain.goals, with the target goals ("minecraft:hurt_by_target_goal", "minecraft:nearest_attackable_target_goal", ...).
+arg: motor? | table | How it gets where the brain wants: vanilla's settable path finding values, the fields motor.can_open_doors to motor.required_path_length below. Not given: vanilla's own for the brain's base. How far a mannequin's head turns before its body follows can't be set: each player's game turns the body by itself with vanilla's own value (the server never sends a body turn).
+arg: motor.can_open_doors? | boolean | Paths may lead through closed wooden doors. Opening them is a goal ("minecraft:open_door_goal").
+arg: motor.can_pass_doors? | boolean | Paths may lead through open doors.
+arg: motor.can_float? | boolean | Paths may lead through water, swimming on top. Staying up is a goal ("minecraft:float_goal").
+arg: motor.can_walk_over_fences? | boolean | Paths may lead over fences (ground walkers only: not for flying or swimming bases).
+arg: motor.pathfinding_malus? | table | { [path type] = cost }: what a path through that kind of block costs. -1: never, 0: free, more: avoided (taken only when the way around costs more). Every path type and vanilla's default: the path types page.
+arg: motor.max_visited_nodes_multiplier? | number | How many path points a path search may try, times vanilla's own (1 is vanilla's; higher finds longer, twisted paths and costs more).
+arg: motor.required_path_length? | number | A path search reaches at least this many blocks (vanilla: 16; the brain base's follow_range wins when it is larger).
 returns: nothing
 note: Works only while scripts load (at the top of a file); takes effect when the load ends, and a kind used by a blueprint{ } or summon{ } must be declared above it. A reload changes every loaded entity of a changed kind at once; an entity whose kind no script declares anymore is a plain carrier again (its mark stays, so declaring the kind again brings it back).
 note: A mannequin is no mob, so it has no goals of its own. With a brain, each one keeps a hidden mob of the brain's base (made by vanilla, never in a world, so nothing sees, saves or hits it; its size is its own type's, so it finds paths for that size: a pig brain may walk the mannequin into 1-block gaps it doesn't fit, a zombie brain fits). Every tick its state goes in (place, motion, body turn, head, water, fire, last damage), vanilla's despawn check and mob AI step run (goals, path finding, move, look and jump controls), and the inputs come out (forward, strafe, jump, speed, walking direction, head). The mannequin's own vanilla physics then moves it, and the hidden mob turns its body as vanilla turns a mob's body (after the walking direction, or after the head while it stands); that body becomes the mannequin's facing, because players' games turn a mannequin's body only after its facing (up to 50 degrees behind). The brain's base gives the speed (its movement_speed attribute) and the ranges (follow_range, tempt_range).
@@ -690,25 +700,21 @@ example:
     brain = {
       base = "pig",
       goals = {
-        remove = {
-          "minecraft:breed_goal",
-          "minecraft:follow_parent_goal",
-          "minecraft:tempt_goal (carrot_on_a_stick)",
+        -- pig has these: false removes them
+        ["minecraft:breed_goal"] = false,
+        ["minecraft:follow_parent_goal"] = false,
+        ["minecraft:tempt_goal (carrot_on_a_stick)"] = false,
+        -- pig has this: changed
+        ["minecraft:tempt_goal (carrot, potato, beetroot)"] = {
+          items = "potato",
         },
-        change = {
-          ["minecraft:tempt_goal (carrot, potato, beetroot)"] = {
-            items = "potato",
-          },
-        },
-        add = {
-          {
-            goal = "minecraft:avoid_entity_goal",
-            priority = 2,
-            avoid_class = "zombie",
-            max_dist = 8,
-            walk_speed_modifier = 1,
-            sprint_speed_modifier = 1.2,
-          },
+        -- pig hasn't this: added
+        ["minecraft:avoid_entity_goal"] = {
+          priority = 2,
+          avoid_class = "zombie",
+          max_dist = 8,
+          walk_speed_modifier = 1,
+          sprint_speed_modifier = 1.2,
         },
       },
     },
@@ -728,7 +734,7 @@ example:
 expert: Thread | main thread, like every script
 expert: Cost | declaring: guess 1–20 ms each (vanilla makes a throwaway mob to check the goals on), plus once per server run guess 100–400 ms to read vanilla's goal classes from the server jar (not measured); running: a mannequin with a brain costs about what its base mob's AI costs; a mob carrier costs nothing extra
 expert: Under the hood | nms/EntityKinds.java (kinds, the mark in each entity's plugin data, mannequins as Lullaby's own subclass through Mannequin's factory field, the hidden mob and its vanilla Mob.serverAiStep, motor values), nms/Goals.java (vanilla's goal classes found in the server jar with Java's class-file reader, their parameter names from the class files, edits of goalSelector and targetSelector)
-expert: Can fail | at load: no id, a minecraft: id that is no vanilla entity, the same id twice, from before its kind, carrier on a vanilla id, a carrier that isn't vanilla, a brain on something that is no mob or mannequin, another mob's brain on a mob carrier, a key the brain doesn't have (the error lists its keys), settings that fit none of a goal's ways (the error lists them), a goal that needs another body ("needs a animal body"), an unknown path type, motor path values on a mannequin without a brain; while running: a vanilla goal that throws turns that entity's brain off until the next reload (red error)
+expert: Can fail | at load: no id, a minecraft: id that is no vanilla entity, the same id twice, from before its kind, carrier on a vanilla id, a carrier that isn't vanilla, a brain on something that is no mob or mannequin, another mob's brain on a mob carrier, a key that is neither the brain's nor a vanilla goal (the error lists the brain's keys), false for a goal the brain doesn't have, settings that fit none of a goal's ways (the error lists them), a goal that needs another body ("needs a animal body"), an unknown path type, motor path values on a mannequin without a brain; while running: a vanilla goal that throws turns that entity's brain off until the next reload (red error)
 expert: Reload | kinds are declared again: every loaded entity of a changed kind changes at once; entities of a kind no script declares anymore are plain carriers until it is declared again
 expert: Time limit | not checked: it runs while loading
 status: unconfirmed

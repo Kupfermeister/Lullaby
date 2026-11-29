@@ -115,6 +115,15 @@ public final class Lullaby extends JavaPlugin {
             getSLF4JLogger().error("Lullaby could not create its files in {}", getDataPath(), e); // FORMAT
         }
         Engine.LoadResult started = engine.load();
+        // One console line per start, so "no scripts were found" (a folder uploaded to the wrong place, plugins/lullaby
+        // instead of plugins/Lullaby on Linux) can't pass unnoticed. Same words as the /lullaby reload summary.
+        // FORMAT: start summary
+        String summary = "Loaded " + started.scripts() + (started.scripts() == 1 ? " script" : " scripts") + " in "
+                + started.millis() + " ms" + (started.errors() > 0 ? " with " + started.errors()
+                + (started.errors() == 1 ? " error" : " errors") : "")
+                + (started.scripts() == 0 ? " (none found in " + getDataPath().resolve("scripts") + ")" : "");
+        getComponentLogger().info(Component.text(summary, started.errors() > 0 || started.scripts() == 0
+                ? NamedTextColor.RED : NamedTextColor.GREEN));
         // The load event at start: plugins turn on before the server is ready, so it waits for the first tick (the
         // scheduler runs it then, as the console says "Done"; Paper drops it if the plugin stops before that tick).
         getServer().getScheduler().runTask(this, () -> engine.afterLoad(started, "start", null));

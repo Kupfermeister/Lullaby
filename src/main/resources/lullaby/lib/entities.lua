@@ -211,7 +211,7 @@ field: uuid | text | The UUID, lowercase with dashes. Also when the entity is go
 field: data | table | Saved data of this entity, a table that stays like server.data (it takes the same values, see server). It is kept inside the entity, so it goes where the entity goes (into other worlds too) and is gone with it when it dies or is removed. Only while the entity is loaded: when its chunk unloads, the table is saved into it and locked (any use is a red error that says why); read entity.data again when the entity is back. entity.data = { } starts over. A player's is kept in the player file, offline too: see player( ).
 set: data | entity.data = { } (a new table; only while loaded)
 field: blueprint | blueprint · nil | A copy of this entity as a blueprint: its type and every field modify_entity{ } changes (health, custom_name, display_data, ...), to make more like it with summon{ } or clientside_summon{ }. Fields a blueprint doesn't hold (effects, the player-only ones, other NBT) aren't in it. nil for players and gone entities.
-field: type | text | The sort, as vanilla's id: "minecraft:zombie", "minecraft:item".
+field: type | text | The sort, as vanilla's id: "minecraft:zombie", "minecraft:item". An entity of a new register_entity{ } kind gives the kind's id ("lullaby:wanderer").
 field: alive | boolean | false once it is dead or gone (removed, in an unloaded chunk, offline).
 field: world | world | The world it is in.
 field: pos | vec3 | Where its feet are.
@@ -568,7 +568,7 @@ group: Entities
 words: template prefab copy clone entity spawn make prototype preset
 syntax: blueprint{ type = text, health = number, glowing = boolean, display_data = table, ... } → blueprint   blueprint{ from = blueprint, ... } → blueprint   entity.blueprint → blueprint
 lead: An entity to make, as a value: its type and the same fields modify_entity{ } takes. Make it with summon{ } (a real entity) or clientside_summon{ } (only some players see it), as often as you like. Everything is checked here, so a wrong field shows on this line, not later. A blueprint can't be changed: blueprint{ from = b, glowing = true } makes a new one from b with glowing changed. entity.blueprint copies an existing entity (not players).
-arg: type | text | Needed (unless from is given). The entity id, as /summon takes it: "zombie", "minecraft:text_display". Players and the few kinds /summon can't make (fishing bobbers, ...) are refused.
+arg: type | text | Needed (unless from is given). The entity id, as /summon takes it: "zombie", "minecraft:text_display", or a new kind of register_entity{ } ("lullaby:wanderer"; declared above this line while loading). Players and the few kinds /summon can't make (fishing bobbers, ...) are refused.
 arg: from? | blueprint | Starts from this blueprint; the other fields given change it.
 arg: (fields)? | any | Any field of modify_entity{ } except target (a blueprint holds no other entities) and the players-only ones that are about their own game (gamemode, flying, can_fly, fly_speed, cursor_item, held_slot, tab_name, shown_commands, allowed_commands): max_health, health, absorption, velocity, custom_name, custom_name_visible, glowing, silent, gravity, invulnerable, persistent, visible, collidable, fire_time, freeze_time, fall_distance, no_damage_time, air, ai, aware, can_pickup_items, angry, left_handed, food, saturation, exhaustion, xp, xp_level, display_data, baby, scoreboard_tags, equipment. A field the type doesn't have is ignored.
 returns: blueprint
@@ -645,7 +645,7 @@ group: Entities
 words: spawn create make mob entity place new
 syntax: summon{ blueprint = blueprint | type = text, location = location, ...fields } → entity | nil
 lead: Makes a real entity, as /summon does: a mob gets vanilla's random spawn setup (equipment, baby or not, ...), then the blueprint's fields, then it enters the world and Paper's spawn events fire (your own on{ "CreatureSpawnEvent", ... } handlers run inside summon{ }). Give a blueprint or just a type. Any field of blueprint{ } may be given here too; it wins over the blueprint's.
-arg: blueprint / type | blueprint · text | Needed, one of the two: what to make. type is an entity id like "zombie".
+arg: blueprint / type | blueprint · text | Needed, one of the two: what to make. type is an entity id like "zombie", or a new kind of register_entity{ } like "lullaby:wanderer" (a real entity of its carrier, with the kind's brain and motor).
 arg: location | location | Where, and which way it looks.
 arg: (fields)? | any | Any field of blueprint{ } (modify_entity{ }'s fields except target). A field the type doesn't have is ignored.
 returns: entity · nil (nil if the spawn was refused: a plugin or event cancelled it, or the world is on peaceful and the mob is hostile)
@@ -663,6 +663,82 @@ status: unconfirmed
 function lib.summon(a)
 	local t = spawn_table(a, "summon", "summon{ type = \"zombie\", location = place }")
 	return I.from_java(J.entity_summon(I.wire(t)))
+end
+
+--[[doc
+name: register_entity{ }
+kind: doing
+group: Entities
+words: custom entity new mob kind npc ai brain goals pathfinding motor navigation mannequin carrier behave behaviour wander pig villager
+syntax: register_entity{ id = text, from = text, carrier = text, brain = text | { base = text, goals = { remove = , change = , add = }, target_goals = { ... } }, motor = { ... } }
+lead: Declares a kind of entity: what every one of them is. A new kind has its own id ("lullaby:wanderer") and is made with summon{ type = "lullaby:wanderer" } or a blueprint of that type; it is a real entity of its carrier, saved as the carrier (removing Lullaby leaves a plain carrier). A vanilla id ("pig") changes every entity of that type. How one of them starts (name, health, equipment) is a blueprint{ }, not part of the kind. Every brain and motor field is vanilla's own: its goals and its settable values, by vanilla's names.
+arg: id | text | "namespace:name" for a new kind; a vanilla id ("pig", "mannequin") to change every entity of that type.
+arg: from? | text | Starts from a kind declared above (its carrier, brain and motor); the fields given here change it. A brain table without base adds its edits after the parent's.
+arg: carrier? | text | New kinds only (needed unless from gives it): the vanilla entity it really is, like "mannequin" or "pig". Its own behaviour stays (a pig carrier breeds, takes saddles); the brain decides how it moves.
+arg: brain? | text · table | Vanilla's goals of a mob. Text: that mob's brain as it is ("pig"). A table: base (the mob whose goals it starts from; default: a mob carrier's own), then goals and target_goals (vanilla's two goal lists: what to do, and whom to attack), each with remove = { keys }, change = { [key] = { priority = , setting = value, ... } } and add = { { goal = key, priority = , settings ... } }. Keys are vanilla's goal class names: "minecraft:panic_goal"; two goals of one kind are told apart by their items ("minecraft:tempt_goal (carrot, potato, beetroot)") or their order ("#2"); a wrong key lists the keys the brain has. Settings are vanilla's own names (constructor parameters to add, fields to change: speed_modifier, look_distance, ...): numbers, true/false, an entity id ("zombie", "player") and item tests (item ids, "#tags" or a list of them). A mob carrier takes only its own type's brain so far; a mannequin carrier takes any mob's.
+arg: motor? | table | Vanilla's settable values of how it moves: can_open_doors, can_pass_doors, can_float, can_walk_over_fences (true/false), pathfinding_malus = { path_type = cost } (vanilla's path types, like water = 8: -1 never, 0 free, more: avoided), max_visited_nodes_multiplier and required_path_length (how far it searches a path), and for mannequin carriers max_head_rotation_relative_to_body (how far the head turns before the body follows; vanilla 50).
+returns: nothing
+note: Works only while scripts load (at the top of a file); takes effect when the load ends, and a kind used by a blueprint{ } or summon{ } must be declared above it. A reload changes every loaded entity of a changed kind at once; an entity whose kind no script declares anymore is a plain carrier again (its mark stays, so declaring the kind again brings it back).
+note: A mannequin is no mob, so it has no goals of its own. With a brain, each one keeps a hidden mob of the brain's base (made by vanilla, never in a world, so nothing sees, saves or hits it), as big as the mannequin: every tick its state goes in (place, turn, water, fire, last damage), vanilla's own mob AI step runs (goals, path finding, move, look and jump controls), and the inputs come out (forward, strafe, jump, speed, facing, head). The mannequin's own vanilla physics then moves it, and it turns its body like a player does. The brain's base gives the speed (its movement_speed attribute) and the ranges (follow_range, tempt_range).
+note: Limits of a mannequin's hidden mob: other mobs can't find it, so goals that look for their own kind (breeding, following parents, herds) find nothing; attacks and item pickup of its goals hit or take as the hidden mob, not as the mannequin. Goals some mobs add outside their own setup (a skeleton's bow goal when it gets a bow) come back when vanilla adds them again.
+example:
+  -- a mannequin that wanders like a pig, runs when hurt and follows potatoes
+  register_entity{
+    id = "lullaby:wanderer",
+    carrier = "mannequin",
+    brain = {
+      base = "pig",
+      goals = {
+        remove = {
+          "minecraft:breed_goal",
+          "minecraft:follow_parent_goal",
+          "minecraft:tempt_goal (carrot_on_a_stick)",
+        },
+        change = {
+          ["minecraft:tempt_goal (carrot, potato, beetroot)"] = {
+            items = "potato",
+          },
+        },
+        add = {
+          {
+            goal = "minecraft:avoid_entity_goal",
+            priority = 2,
+            avoid_class = "zombie",
+            max_dist = 8,
+            walk_speed_modifier = 1,
+            sprint_speed_modifier = 1.2,
+          },
+        },
+      },
+    },
+    motor = {
+      can_open_doors = true,
+      pathfinding_malus = {
+        water = -1,
+      },
+    },
+  }
+
+  -- one of them, with a name
+  local tom = blueprint{
+    type = "lullaby:wanderer",
+    custom_name = "Old Tom",
+  }
+expert: Thread | main thread, like every script
+expert: Cost | declaring: guess 1–20 ms each (vanilla makes a throwaway mob to check the goals on), plus once per server run guess 100–400 ms to read vanilla's goal classes from the server jar (not measured); running: a mannequin with a brain costs about what its base mob's AI costs; a mob carrier costs nothing extra
+expert: Under the hood | nms/EntityKinds.java (kinds, the mark in each entity's plugin data, mannequins as Lullaby's own subclass through Mannequin's factory field, the hidden mob and its vanilla Mob.serverAiStep, motor values), nms/Goals.java (vanilla's goal classes found in the server jar with Java's class-file reader, their parameter names from the class files, edits of goalSelector and targetSelector)
+expert: Can fail | at load: no id, a minecraft: id that is no vanilla entity, the same id twice, from before its kind, carrier on a vanilla id, a carrier that isn't vanilla, a brain on something that is no mob or mannequin, another mob's brain on a mob carrier, a key the brain doesn't have (the error lists its keys), settings that fit none of a goal's ways (the error lists them), a goal that needs another body ("needs a animal body"), an unknown path type, max_head_rotation_relative_to_body on a mob; while running: a vanilla goal that throws turns that entity's brain off until the next reload (red error)
+expert: Reload | kinds are declared again: every loaded entity of a changed kind changes at once; entities of a kind no script declares anymore are plain carriers until it is declared again
+expert: Time limit | not checked: it runs while loading
+status: unconfirmed
+]]
+function lib.register_entity(a)
+	-- FORMAT: register_entity without { } or after loading
+	if type(a) ~= "table" or meta_of(a) ~= nil then
+		error("register_entity{} needs { }: register_entity{ id = \"lullaby:wanderer\", carrier = \"mannequin\" }", 2)
+	end
+	if not I.loading then error("register_entity{} works only while scripts load (at the top of a file)", 2) end
+	J.entity_register(I.wire(a))
 end
 
 -- ---------------------------------------------------------------------------------------------------------------

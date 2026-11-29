@@ -119,6 +119,7 @@ public final class Engine {
         this.events = new EventBridge(this);
         this.watchdog = new Watchdog(plugin.getSLF4JLogger());
         this.dataReporter = (kind, file, via, message) -> errors.report(kind, file, -1, via, message);
+        io.github.kupfermeister.lullaby.nms.EntityKinds.reporter = dataReporter; // brains that fail while running
         this.onMainThread = task -> {
             try {
                 Bukkit.getScheduler().runTask(plugin, task);

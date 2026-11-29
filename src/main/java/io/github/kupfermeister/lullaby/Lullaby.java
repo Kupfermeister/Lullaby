@@ -49,6 +49,8 @@ public final class Lullaby extends JavaPlugin {
         } catch (RuntimeException e) {
             getSLF4JLogger().error("Lullaby could not register its new blocks; there are none this run", e); // FORMAT
         }
+        // every mannequin from now on is Lullaby's own (register_entity{ } brains), before any world loads one
+        io.github.kupfermeister.lullaby.nms.EntityKinds.install();
     }
 
     /**
@@ -76,6 +78,7 @@ public final class Lullaby extends JavaPlugin {
         }
 
         io.github.kupfermeister.lullaby.nms.CustomBlocks.start(this, getDataPath());
+        io.github.kupfermeister.lullaby.nms.EntityKinds.start(this); // mobs of a register_entity{ } kind, as they enter a world
         getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> {
             event.registrar().register(LullabyCommand.build(this), "Lullaby: reload the scripts, show the version or the saved data", List.of());
             event.registrar().register(LullabyCommand.buildShort(this), "Lullaby: reload the scripts", List.of());

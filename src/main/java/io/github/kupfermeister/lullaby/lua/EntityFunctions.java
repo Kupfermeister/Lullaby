@@ -53,6 +53,20 @@ final class EntityFunctions {
             L.push(Entities.teleport(Wire.read(L.toBuffer(1)), slots::get));
             return 1;
         });
+        // register_entity{ } (nms/EntityKinds.java): a load begins, one kind (the whole { } as a wire table; errors at
+        // the script's line), the load ended (the kinds take effect).
+        addFree(lua, "entities_begin", L -> {
+            io.github.kupfermeister.lullaby.nms.EntityKinds.begin();
+            return 0;
+        });
+        add(lua, "entity_register", L -> {
+            io.github.kupfermeister.lullaby.nms.EntityKinds.register(Wire.read(L.toBuffer(1)));
+            return 0;
+        });
+        addFree(lua, "entities_declare", L -> {
+            io.github.kupfermeister.lullaby.nms.EntityKinds.declared();
+            return 0;
+        });
         addFree(lua, "blueprint_fields", L -> {
             push(L, Entities.blueprintFields());
             return 1;

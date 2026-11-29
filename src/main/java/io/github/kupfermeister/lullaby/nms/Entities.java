@@ -467,7 +467,7 @@ public final class Entities {
             case UUID -> e.getUUID().toString();
             case DATA, BLUEPRINT -> throw new IllegalStateException("Lullaby bug: entity." + field.name().toLowerCase(Locale.ROOT)
                     + " is answered by the library");
-            case TYPE -> EntityType.getKey(e.getType()).toString();
+            case TYPE -> EntityKinds.typeName(e);
             case ALIVE -> slotValue instanceof ClientEntities.Fake || e.isAlive();
             case WORLD -> e.level().getWorld();
             case POS -> new Vector(e.getX(), e.getY(), e.getZ());
@@ -838,14 +838,24 @@ public final class Entities {
      * (and a few other kinds vanilla's /summon refuses, like fishing bobbers).
      */
     static EntityType<?> type(Fields a, String what) {
-        Object v = a.required("type", "an entity id like \"zombie\"");
+        return type(a, "type", what);
+    }
+
+    /** As {@link #type(Fields, String)} for another field holding a vanilla entity id (register_entity{ carrier = }). */
+    static EntityType<?> type(Fields a, String field, String what) {
+        Object v = a.required(field, "an entity id like \"zombie\"");
         Identifier id = v instanceof String s ? Identifier.tryParse(s) : null;
-        if (id == null) throw a.wrong("type", "an entity id like \"zombie\"", v);
+        if (id == null) throw a.wrong(field, "an entity id like \"zombie\"", v);
         EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getOptional(id).orElse(null);
+        // FORMAT: a register_entity{ } kind where only vanilla entities work (clientside entities, carriers)
+        if (type == null && EntityKinds.named(v) != null) throw new IllegalArgumentException(what + ": " + field + ": " + v
+                + " is a register_entity{ } kind; " + (field.equals("type")
+                ? "clientside entities have no brain, so they can't be one (summon{ } it, or show its carrier)"
+                : "a carrier must be a vanilla entity"));
         // FORMAT: an entity id that doesn't exist
-        if (type == null) throw new IllegalArgumentException(what + ": type: there is no entity \"" + v + "\"");
+        if (type == null) throw new IllegalArgumentException(what + ": " + field + ": there is no entity \"" + v + "\"");
         // FORMAT: an entity kind that can't be made (player, fishing bobber, ...)
-        if (!type.canSummon()) throw new IllegalArgumentException(what + ": type: a " + id + " can't be made (/summon can't either)");
+        if (!type.canSummon()) throw new IllegalArgumentException(what + ": " + field + ": a " + id + " can't be made (/summon can't either)");
         return type;
     }
 
@@ -867,12 +877,13 @@ public final class Entities {
      */
     public static String blueprintCheck(Object wire, IntFunction<Object> slots) {
         Fields a = new Fields("blueprint{}", wire);
-        EntityType<?> type = type(a, "blueprint{}");
+        EntityKinds.Kind kind = EntityKinds.named(a.raw("type"));
+        EntityType<?> type = kind != null ? kind.carrier() : type(a, "blueprint{}");
         ServerLevel level = server().overworld();
         Entity e = create(type, new Place(level, 0, 0, 0, 0, 0), "blueprint{}");
         prepare(a, e, slots, false, true);
         a.done();
-        return EntityType.getKey(type).toString();
+        return kind != null ? kind.id() : EntityType.getKey(type).toString();
     }
 
     /**
@@ -883,9 +894,11 @@ public final class Entities {
      */
     public static org.bukkit.entity.Entity summon(Object wire, IntFunction<Object> slots) {
         Fields a = new Fields("summon{}", wire);
-        EntityType<?> type = type(a, "summon{}");
+        EntityKinds.Kind kind = EntityKinds.named(a.raw("type"));
+        EntityType<?> type = kind != null ? kind.carrier() : type(a, "summon{}");
         Place at = place(a, "summon{}", slots);
         Entity e = create(type, at, "summon{}");
+        if (kind != null) EntityKinds.mark(e, kind); // before it enters the world, so it enters as its kind
         List<Runnable> changes = prepare(a, e, slots, false, true);
         a.done();
         ServerLevel level = at.level();

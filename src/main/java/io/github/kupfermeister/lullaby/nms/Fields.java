@@ -94,6 +94,14 @@ public final class Fields {
         return what + ": unknown field " + key + " (it takes " + names(names) + ")";
     }
 
+    /**
+     * The table's named keys and values as the script gave them, for tables whose keys the script picks
+     * ({@code change = { ["minecraft:panic_goal"] = { ... } }}). Reads none of them: read each one after.
+     */
+    public Map<Object, Object> entries() {
+        return table.hash;
+    }
+
     /** The raw value (null if missing), for fields read by a codec or by other code. */
     public Object raw(String field) {
         return get(field);

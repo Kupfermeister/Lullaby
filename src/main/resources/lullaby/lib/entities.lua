@@ -209,8 +209,8 @@ arg: uuid | text · entity | A UUID like "069a79f4-44e9-4726-a5be-fca90e38aaf5" 
 returns: entity · player · nil
 field: uuid | text | The UUID, lowercase with dashes. Also when the entity is gone.
 field: data | table | Saved data of this entity, a table that stays like server.data (it takes the same values, see server). It is kept inside the entity, so it goes where the entity goes (into other worlds too) and is gone with it when it dies or is removed. Only while the entity is loaded: when its chunk unloads, the table is saved into it and locked (any use is a red error that says why); read entity.data again when the entity is back. entity.data = { } starts over. A player's is kept in the player file, offline too: see player( ).
-set: data | entity.data = { } (a new table; only while loaded)
-field: blueprint | blueprint · nil | A copy of this entity as a blueprint: its type and every field modify_entity{ } changes (health, custom_name, display_data, ...), to make more like it with summon{ } or clientside_summon{ }. Fields a blueprint doesn't hold (effects, the player-only ones, other NBT) aren't in it. nil for players and gone entities.
+set: data | entity.data = { } (a new table; only while loaded); modify_entity{ entity = e, data = { key = value } } changes only the keys given; blueprint{ data = } and summon{ data = } start an entity with data
+field: blueprint | blueprint · nil | A copy of this entity as a blueprint: its type and every field modify_entity{ } changes (health, custom_name, display_data, ...) and its saved data, to make more like it with summon{ } or clientside_summon{ }. Fields a blueprint doesn't hold (effects, the player-only ones, other NBT) aren't in it. nil for players and gone entities.
 field: type | text | The sort, as vanilla's id: "minecraft:zombie", "minecraft:item". An entity of a new register_entity{ } kind gives the kind's id ("lullaby:wanderer").
 field: alive | boolean | false once it is dead or gone (removed, in an unloaded chunk, offline).
 field: world | world | The world it is in.
@@ -334,16 +334,33 @@ local function memory_value(v)
 	return v
 end
 
+-- data (saved data) is Lua's own (data.lua): it never goes to Java, the actions put it into entity.data themselves.
 function I.entity_values(t)
 	local memories, profile = t.memories, t.profile
 	local fix_memories = type(memories) == "table" and meta_of(memories) == nil
 	local fix_profile = kind_of[profile] == "player"
-	if not fix_memories and not fix_profile then return t end
+	if not fix_memories and not fix_profile and t.data == nil then return t end
 	local w = {}
-	for key, value in raw_next, t do w[key] = value end
+	for key, value in raw_next, t do if key ~= "data" then w[key] = value end end
 	if fix_memories then w.memories = memory_value(memories) end
 	if fix_profile then w.profile = slot_of[profile] end
 	return w
+end
+
+-- data = { } of modify_entity{ }, blueprint{ } and summon{ }: Lua checks only that it is a plain table (data.lua
+-- checks the values when it saves, as for entity.data). level: where the error points (1 = the caller).
+local function check_data(name, value, level)
+	-- FORMAT: data that isn't a plain table
+	if type(value) ~= "table" or meta_of(value) ~= nil then
+		error(name .. ": data must be a table { }, got " .. I.type_name(value), level + 1)
+	end
+end
+
+-- Puts data's keys into the entity's saved data (other keys stay). copies: deep copies, so a blueprint's table is
+-- never shared by the entities made from it.
+local function merge_data(e, is_player, values, copies, level)
+	local d = I.entity_data(e, is_player, level + 1)
+	for key, value in raw_next, values do d[key] = copies and copies(value) or value end
 end
 
 local function entity_action(name, a, example)
@@ -416,6 +433,7 @@ arg: held_slot? | number | Players only. The hotbar slot they hold, 0 to 8.
 arg: tab_name? | text · text_component · false | Players only. Their name in everyone's tab list; false: the normal name.
 arg: shown_commands? | list of text · false | Players only. The only commands their game shows, by first word ({ "lobby", "spawn" }; a namespaced one as "minecraft:tp"); false: all again. Hiding is not blocking: see allowed_commands. Kept until they quit (a reload keeps it).
 arg: allowed_commands? | list of text · false | Players only. The only commands they may run, by first word; any other is stopped before it runs and answered with vanilla's own unknown-command error. false: all again. Kept until they quit (a reload keeps it).
+arg: data? | table | Not client_entities. Keys to put into its saved data (entity.data): each key given gets its value, every other key stays. data = { npc = "to_lucky" } is entity.data.npc = "to_lucky". To remove a key: entity.data.key = nil; to start over: entity.data = { }. On a player also while offline, when data is the only field.
 returns: boolean (false if the entity is gone)
 try: /lullaby run modify_entity{ entity = me, velocity = vec3(0, 1.5, 0), glowing = true }
 example:
@@ -451,7 +469,23 @@ function lib.modify_entity(a)
 		end
 		t.target = slot_of[target]
 	end
-	return J.entity_modify(I.wire(I.entity_values(t)))
+	local data = a.data
+	if data == nil then return J.entity_modify(I.wire(I.entity_values(t))) end
+	check_data("modify_entity{}", data, 2)
+	local e = a.entity
+	local kind = kind_of[e]
+	-- the other fields first (Java checks them all before it changes anything); only data: nothing for Java
+	local others = false
+	for key in raw_next, t do
+		if key ~= "entity" and key ~= "data" then others = true; break end
+	end
+	local ok
+	if others then ok = J.entity_modify(I.wire(I.entity_values(t))) else ok = kind == "player" or e.alive == true end
+	-- a client_entity has no saved data: ignored, like any field an entity doesn't have
+	if not ok or kind == "client_entity" then return ok end
+	if kind == "entity" and not e.alive then return false end
+	merge_data(e, kind == "player", data, nil, 2)
+	return true
 end
 
 --[[doc
@@ -530,9 +564,10 @@ end
 -- field gives a copy of tables (display_data, a component) and item stacks, so changing what you read doesn't change
 -- the blueprint either.
 local bp_fields = setmetatable({}, WEAK_KEYS) -- blueprint -> { type = , field = value, ... }
-local BP_KNOWN = { type = true }
+-- data (saved data) is Lua's own, so it isn't in Java's list: blueprint{ }, summon{ } and entity.blueprint add it here.
+local BP_KNOWN = { type = true, data = true }
 for i = 1, #BLUEPRINT_FIELDS do BP_KNOWN[BLUEPRINT_FIELDS[i]] = true end
-local BP_HAS = "type, " .. concat(BLUEPRINT_FIELDS, ", ")
+local BP_HAS = "type, data, " .. concat(BLUEPRINT_FIELDS, ", ")
 -- A blueprint's fields (blocks.lua: register_block{ entity = b } sends them to Java). nil for anything else.
 function I.blueprint_fields(b)
 	return bp_fields[b]
@@ -596,6 +631,11 @@ function blueprint_of(o)
 		local name = BLUEPRINT_FIELDS[i]
 		t[name] = o[name]
 	end
+	-- a real entity's saved data comes along (a copy; none: no data field); a client_entity has none
+	if kind_of[o] == "entity" then
+		local d = I.entity_data(o, false, 3)
+		if raw_next(d) ~= nil then t.data = copy(d) end
+	end
 	return new_blueprint(t)
 end
 
@@ -608,7 +648,8 @@ syntax: blueprint{ type = text, health = number, glowing = boolean, display_data
 lead: An entity to make, as a value: its type and the same fields modify_entity{ } takes. Make it with summon{ } (a real entity) or clientside_summon{ } (only some players see it), as often as you like. Everything is checked here, so a wrong field shows on this line, not later. A blueprint can't be changed: blueprint{ from = b, glowing = true } makes a new one from b with glowing changed. entity.blueprint copies an existing entity (not players).
 arg: type | text | Needed (unless from is given). The entity id, as /summon takes it: "zombie", "minecraft:text_display", or a new kind of register_entity{ } ("lullaby:wanderer"; declared above this line while loading). Players and the few kinds /summon can't make (fishing bobbers, ...) are refused.
 arg: from? | blueprint | Starts from this blueprint; the other fields given change it.
-arg: (fields)? | any | Any field of modify_entity{ } except target (a blueprint holds no other entities) and the players-only ones that are about their own game (gamemode, flying, can_fly, fly_speed, cursor_item, held_slot, tab_name, shown_commands, allowed_commands): max_health, health, absorption, velocity, custom_name, custom_name_visible, glowing, silent, gravity, invulnerable, persistent, visible, collidable, fire_time, freeze_time, fall_distance, no_damage_time, air, ai, aware, can_pickup_items, angry, left_handed, food, saturation, exhaustion, xp, xp_level, display_data, baby, scoreboard_tags, equipment. A field the type doesn't have is ignored.
+arg: (fields)? | any | Any field of modify_entity{ } except target (a blueprint holds no other entities) and the players-only ones that are about their own game (gamemode, flying, can_fly, fly_speed, cursor_item, held_slot, tab_name, shown_commands, allowed_commands): max_health, health, absorption, velocity, custom_name, custom_name_visible, glowing, silent, gravity, invulnerable, persistent, visible, collidable, fire_time, freeze_time, fall_distance, no_damage_time, air, ai, aware, can_pickup_items, angry, left_handed, food, saturation, exhaustion, xp, xp_level, display_data, baby, scoreboard_tags, equipment, data. A field the type doesn't have is ignored.
+arg: data? | table | Saved data the entity starts with (entity.data), put in by summon{ } after the spawn events. Each entity gets its own copy. entity.blueprint carries the entity's data too. clientside_summon{ } and register_block{ } entities have no saved data and ignore it.
 returns: blueprint
 field: type | text | The full id: "minecraft:zombie".
 field: (fields) | any · nil | Each field as it was given (nil if not): bp.glowing, bp.display_data. Tables and item stacks you read are your own copies.
@@ -643,6 +684,7 @@ function lib.blueprint(a)
 	for key, value in raw_next, a do
 		if key ~= "from" then t[key] = value end
 	end
+	if a.data ~= nil then check_data("blueprint{}", a.data, 2) end
 	-- Java checks the type and every field (also unknown names) and gives the full id back
 	t.type = J.blueprint_check(I.wire(I.entity_values(t)))
 	for key, value in raw_next, t do t[key] = copy(value) end -- its own copies: the script's tables may change later
@@ -686,6 +728,7 @@ lead: Makes a real entity, as /summon does: a mob gets vanilla's random spawn se
 arg: blueprint / type | blueprint · text | Needed, one of the two: what to make. type is an entity id like "zombie", or a new kind of register_entity{ } like "lullaby:wanderer" (a real entity of its carrier, with the kind's brain and motor).
 arg: location | location | Where, and which way it looks.
 arg: (fields)? | any | Any field of blueprint{ } (modify_entity{ }'s fields except target). A field the type doesn't have is ignored.
+arg: data? | table | Saved data it starts with (entity.data), a copy. Given here it replaces the blueprint's data. It goes in after the spawn events, so keys a CreatureSpawnEvent handler put in stay unless data names them too.
 returns: entity · nil (nil if the spawn was refused: a plugin or event cancelled it, or the world is on peaceful and the mob is hostile)
 try: /lullaby run summon{ type = "iron_golem", location = location(world("overworld"), vec3(0.5, 64, 0.5), yaw_pitch(90, 0)), custom_name = "Guard", custom_name_visible = true }
 example:
@@ -700,7 +743,12 @@ status: unconfirmed
 ]]
 function lib.summon(a)
 	local t = spawn_table(a, "summon", "summon{ type = \"zombie\", location = place }")
-	return I.from_java(J.entity_summon(I.wire(I.entity_values(t))))
+	local data = t.data
+	if data ~= nil then check_data("summon{}", data, 2) end
+	local e = I.from_java(J.entity_summon(I.wire(I.entity_values(t))))
+	-- after the spawn events (their handlers may have put data in already: it stays unless data names the key)
+	if e ~= nil and data ~= nil and e.alive then merge_data(e, false, data, copy, 2) end
+	return e
 end
 
 --[[doc

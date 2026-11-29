@@ -227,7 +227,7 @@ public final class Worlds {
     public String create(Object wire) {
         String what = "create_world{}";
         Fields a = new Fields(what, wire);
-        String id = fullId(what, "id", a.text("id", null));
+        String id = fullId(what, "the world", a.text("id", null));
         String generator = a.choice("generator", names(GENERATORS), "normal");
         boolean isVoid = generator.equals("void"), isFlat = generator.equals("flat");
         String biome = null;
@@ -274,7 +274,7 @@ public final class Worlds {
     /** load_world{}: loads a world from its folder (already loaded: nothing happens); gives its id. */
     public String load(String text) {
         String what = "load_world{}";
-        String id = fullId(what, "id", text);
+        String id = fullId(what, "the world", text);
         if (loaded(id)) return id;
         refuseBusy(what, id);
         if (!Files.isDirectory(folder(id))) throw noWorld(what, id);
@@ -290,7 +290,7 @@ public final class Worlds {
      */
     public boolean unload(String text, boolean save, Location to) {
         String what = "unload_world{}";
-        String id = fullId(what, "world", text);
+        String id = fullId(what, "the world", text);
         return unload(what, id, save, to);
     }
 
@@ -301,7 +301,7 @@ public final class Worlds {
      */
     public void delete(String text, Location to) {
         String what = "delete_world{}";
-        String id = fullId(what, "id", text);
+        String id = fullId(what, "the world", text);
         refuseMain(what, id, "deleted");
         refuseBusy(what, id);
         Path folder = folder(id);
@@ -332,7 +332,7 @@ public final class Worlds {
     public int copy(Object wire) {
         String what = "copy_world{}";
         Fields a = new Fields(what, wire);
-        String from = fullId(what, "from", a.text("from", null)), to = fullId(what, "to", a.text("to", null));
+        String from = fullId(what, "the first world (from)", a.text("from", null)), to = fullId(what, "the second world (to)", a.text("to", null));
         boolean regions = a.bool("regions", true);
         Long seed = seed(a);
         a.done();

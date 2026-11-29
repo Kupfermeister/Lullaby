@@ -390,11 +390,12 @@ local function world_data(w, level)
 end
 
 local WORLD_META = I.object_meta.world
--- The world's fields (doc: world( ) in blocks.lua). id, name and loaded work for unloaded worlds too (worlds( )).
+-- The world's fields (doc: world( ) in blocks.lua). id and loaded work for unloaded worlds too (worlds( )).
 WORLD_META.__index = function(w, key)
 	if key == "data" then return world_data(w, 2) end
-	if key == "id" then return tostring(w) end
-	if key == "name" then
+	-- id: the name every world function takes, "arena_7" ("minecraft:" left out; another namespace stays). One field,
+	-- so comparing it with a name can't quietly use the other form (before 0.1.38 there were id and name).
+	if key == "id" then
 		local id = tostring(w)
 		return id:sub(1, 10) == "minecraft:" and id:sub(11) or id
 	end
@@ -402,7 +403,7 @@ WORLD_META.__index = function(w, key)
 	if key == "marks" or key == "template" then return I.world_rule_field(w, key) end -- worlds.lua
 	local n = I.JAVA_FIELDS.world.numbers[key]
 	if n then return I.from_java(J.world_get(slot_of[w], n)) end
-	I.no_field("world", key, "id, name, loaded, data, marks, template, " .. I.JAVA_FIELDS.world.has, 2)
+	I.no_field("world", key, "id, loaded, data, marks, template, " .. I.JAVA_FIELDS.world.has, 2)
 end
 WORLD_META.__newindex = function(w, key, value)
 	-- FORMAT: changing a world field other than data

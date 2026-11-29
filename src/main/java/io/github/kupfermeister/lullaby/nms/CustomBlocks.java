@@ -698,7 +698,7 @@ public final class CustomBlocks {
                                     Map<Block, List<TagKey<Block>>> newTags) {
         Fields f = new Fields("register_block{}", d.fields);
         Object w = f.raw("world");
-        String worldId = Worlds.fullId("register_world{}", "id", w instanceof String s ? s : null);
+        String worldId = Worlds.fullId("register_world{}", "the world", w instanceof String s ? s : null);
         String where = d.id + " in " + worldId;
         // FORMAT: a server-wide field in register_world{ blocks = }
         if (!d.carrier.isEmpty()) throw new IllegalArgumentException(where + ": carrier is one for the whole server (give it in register_block{ })");

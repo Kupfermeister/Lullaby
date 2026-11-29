@@ -114,6 +114,12 @@ public final class EventBridge implements Listener {
         // FORMAT: an event Paper fires off the main thread
         if (listed != null && listed.async()) return name + " runs off the main thread (Paper fires it there), and "
                 + "scripts only run on the main thread: it can't be used yet";
+        // ServerLoadEvent: Paper fires it once per server start, and Lullaby loads the scripts inside it (Lullaby.java
+        // startAfterWorlds), so a handler registered while loading comes too late and would never run, silently.
+        // FORMAT: ServerLoadEvent, which scripts never see
+        if (name.equals("ServerLoadEvent")) return "ServerLoadEvent is over before scripts load (Lullaby loads them "
+                + "inside it), so it would never run: use §bafter{ \"load\", function(e) ... end }§r, which runs once the "
+                + "server is ready and after every /lullaby reload (e.cause is \"start\" or \"reload\")";
         if (listed != null || name.equals("load")) return null;
         List<String> close = Fields.closeNames(name, LISTED.keySet());
         // FORMAT: unknown event, with close names from the list

@@ -1,27 +1,21 @@
 -- Lullaby library: worlds as folders on disk (Java side: nms/Worlds.java).
 --
 --   worlds()                                        -> { world, ... } every world, loaded or not (world.loaded)
---   create_world{ id, generator, biome, layers, seed, structures }   makes and loads a new world -> world
---   load_world{ id }                                -> world (already loaded: the same world)
---   unload_world{ world, move_to, save }            players in it go to move_to (default: the main world's spawn)
---   register_world{ id, ... }                       while loading: a world's generator, rules, group, marks, entering
---   copy_world{ from, to, regions, seed }           waits until the copy is done (a worker thread copies)
---   delete_world{ id, move_to }                     unloads it first if loaded; kept in temp until the next start
--- Names are ids like world( ) takes: "arena_7" means "minecraft:arena_7"; a world object works too. Every value is
--- checked in Java; Lua only turns world objects into their id and location objects into numbers.
+--   create_world{ "arena", generator, biome, layers, seed, structures }   makes and loads a new world -> world
+--   load_world{ "arena" }                           -> world (already loaded: the same world)
+--   unload_world{ "arena", move_to, save }          players in it go to move_to (default: the main world's spawn)
+--   register_world{ "arena", ... }                  while loading: a world's generator, rules, group, marks, entering
+--   copy_world{ "from", "to", regions, seed }       waits until the copy is done (a worker thread copies)
+--   delete_world{ "arena", move_to }                unloads it first if loaded; kept in temp until the next start
+--   modify_world{ "arena", difficulty, spawn, gamerules }
+-- The world always goes first, without a field name (copy_world{ }: from, then to). Names are ids like world( ) takes
+-- and world.id gives: "arena_7" means "minecraft:arena_7"; a world object works too. Every value is checked in Java;
+-- Lua only turns world objects into their id and location objects into numbers.
 local J, lib, I = ...
 
 local type, error, tostring = type, error, tostring
 local gmatch = string.gmatch
 local kind_of, slot_of = I.kind_of, I.slot_of
-
--- A world object or a name -> the name as text; anything else is an error at the script's line (level 3).
-local function name_of(value, what, field)
-	if value == nil or type(value) == "string" then return value end
-	if kind_of[value] == "world" then return tostring(value) end
-	-- FORMAT: a world field that is neither a name nor a world
-	error(what .. ": " .. field .. " must be a world name or a world, got " .. I.type_name(value), 3)
-end
 
 -- move_to -> world slot, x, y, z, yaw, pitch (slot 0: none given).
 local function place(l, what)
@@ -37,22 +31,38 @@ local function needs_table(a, what, example)
 	if type(a) ~= "table" then error(what .. " needs { }: " .. example, 3) end
 end
 
+-- The world a world function names: a[i] (the first value; copy_world{ }'s to is the second). The old field name
+-- (id =, world =, from =, to =, before 0.1.38) is an error that shows the new way, so an old script doesn't quietly
+-- name no world. Missing is an error too. Gives the name as text; errors at the script's line (level 3).
+local ORDINAL = { "first", "second" }
+local function world_at(a, i, what, old, example)
+	-- FORMAT: a world function given the world by its old field name
+	if a[old] ~= nil then error(what .. ": the world goes " .. ORDINAL[i] .. ", without " .. old .. " =: " .. example, 3) end
+	local v = a[i]
+	-- FORMAT: a world function without its world
+	if v == nil then error(what .. ": the world is missing (it goes " .. ORDINAL[i] .. "): " .. example, 3) end
+	if type(v) == "string" then return v end
+	if kind_of[v] == "world" then return tostring(v) end
+	-- FORMAT: a world value that is neither a name nor a world
+	error(what .. ": the " .. ORDINAL[i] .. " value must be a world name or a world, got " .. I.type_name(v), 3)
+end
+
 --[[doc
 name: worlds( )
 kind: reading
 group: Worlds
 words: list folders maps arenas levels dimensions saved
 syntax: worlds( ) → { world, ... }
-lead: Every world the server has, as world objects: the loaded ones and every world folder on disk, sorted by id. world.loaded says whether one is loaded, world.name is the name create_world{ } and load_world{ } take ("arena_7"), world.id the full id ("minecraft:arena_7"). Each world exists once, so a world from here == world( "arena_7" ) once it is loaded.
+lead: Every world the server has, as world objects: the loaded ones and every world folder on disk, sorted by id. world.loaded says whether one is loaded, world.id is the name every world function takes ("arena_7"). Each world exists once, so a world from here == world( "arena_7" ) once it is loaded.
 returns: list of world
 example:
   -- load a world, make it first if it doesn't exist
   local exists = false
   for _, w in ipairs(worlds()) do
-    if w.name == "arena_map" then exists = true end
+    if w.id == "arena_map" then exists = true end
   end
-  if not exists then create_world{ id = "arena_map", generator = "void" } end
-  load_world{ id = "arena_map" }
+  if not exists then create_world{ "arena_map", generator = "void" } end
+  load_world{ "arena_map" }
 expert: Thread | main thread, like every script
 expert: Cost | reads the world folders on disk: 0.1–2 ms (guess, not measured); don't call it every tick
 expert: Under the hood | the folders in world/dimensions/<namespace>/ that have a data or region folder, plus every loaded world (nms/Worlds.java)
@@ -74,20 +84,20 @@ name: create_world{ }
 kind: doing
 group: Worlds
 words: new world make generate void empty flat superflat arena map biome seed dimension
-syntax: create_world{ id = text, generator = text, biome = text, layers = { { block = text, height = number }, ... }, seed = number | text, structures = boolean } → world
+syntax: create_world{ text, generator = text, biome = text, layers = { { block = text, height = number }, ... }, seed = number | text, structures = boolean } → world
 lead: Makes a new world and loads it. Its generator is saved in the world, so it stays the same after load_world{ } and in every copy.
-arg: id | text | The new world's name: a-z, 0-9, _, - and . ("arena_7", or "myserver:arena_7" for another namespace). Its folder is world/dimensions/minecraft/arena_7.
+arg: 1 | text | The new world's name: a-z, 0-9, _, - and . ("arena_7", or "myserver:arena_7" for another namespace). Its folder is world/dimensions/minecraft/arena_7.
 arg: generator? | text | "void" (nothing at all), "flat", "normal" (the default), "large_biomes" or "amplified".
 arg: biome? | text | Only for "void" and "flat": the biome everywhere ("cherry_grove"); it sets sky, fog, water and grass color, weather, particles and music. Default "the_void" for void, "plains" for flat. A wrong name is an error that suggests close ones.
 arg: layers? | list of table | Only for "flat": the layers from the bottom up, each { block = "stone", height = 3 }. Default: bedrock, two dirt, grass block.
 arg: seed? | number · text | The seed; text works as in the create world screen. Default random.
 arg: structures? | boolean | Villages, trial chambers and so on. Default false for void and flat, true for the others.
 returns: world
-try: /lullaby run create_world{ id = "try_flat", generator = "flat", biome = "cherry_grove" }
+try: /lullaby run create_world{ "try_flat", generator = "flat", biome = "cherry_grove" }
 note: The server stands still while the world is made: a void or flat world is quick, normal terrain takes longer. For arenas, build one map and copy it with copy_world{ }. A void world's spawn is 0, 64, 0 in the air. The world is not loaded again by itself after a restart: call load_world{ } when your script starts.
 example:
-  create_world{ id = "arena", generator = "void", biome = "cherry_grove" }
-  create_world{ id = "snow", generator = "flat", biome = "snowy_plains",
+  create_world{ "arena", generator = "void", biome = "cherry_grove" }
+  create_world{ "snow", generator = "flat", biome = "snowy_plains",
     layers = { { block = "bedrock", height = 1 }, { block = "snow_block", height = 3 } } }
 expert: Thread | main thread, like every script
 expert: Cost | the server stands still while Paper makes the world: void or flat 0.1–1 s, normal terrain several seconds (guess, not measured)
@@ -98,8 +108,13 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.create_world(a)
-	needs_table(a, "create_world{}", 'create_world{ id = "arena", generator = "void" }')
-	return I.world_by_id(J.world_create(I.wire(a)))
+	local example = 'create_world{ "arena", generator = "void" }'
+	needs_table(a, "create_world{}", example)
+	local t = {}
+	for k, v in next, a do t[k] = v end
+	-- Java reads the name as id (Worlds.java); a[1] must be text (a new world has no world object yet)
+	t.id, t[1] = world_at(a, 1, "create_world{}", "id", example), nil
+	return I.world_by_id(J.world_create(I.wire(t)))
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
@@ -109,7 +124,7 @@ end
 
 local debug_getinfo = debug.getinfo -- private copy: the sandbox removes debug from scripts' reach
 local meta_of = I.debug_getmetatable
-local REGISTER_TAKES = I.takes(0, "id", "generator", "dimension", "biome", "layers", "seed", "structures", "load",
+local REGISTER_TAKES = I.takes(1, "generator", "dimension", "biome", "layers", "seed", "structures", "load",
 	"game_mode", "inventory", "gamerules", "forced_spawn", "marks", "blocks", "entering", "leaving")
 local declared = {}   -- this load: what Java gets, one table per register_world{ }
 local own = {}        -- this load: full id -> { marks = , entering = , leaving = }
@@ -152,9 +167,9 @@ name: register_world{ }
 kind: doing
 group: Worlds
 words: world settings rules arena lobby minigame gamerule game mode gamemode adventure creative inventory group kit separate spawn forced dimension datapack generator template instance marks points entering leaving join enter
-syntax: register_world{ id = text, generator = text, dimension = text, seed = number | text, load = boolean, game_mode = text, inventory = text, gamerules = { ... }, forced_spawn = false | vec3 | location, marks = { ... }, blocks = { ... }, entering = function, leaving = function, ... }
-lead: Declares a world and how it works: it is made if it doesn't exist, loaded (unless load = false) and gets its settings at every load of the scripts. Players get the world's game mode and the inventory of its group whenever they get into it. Every field except id is optional.
-arg: id | text · world | The world's name ("arena", "minecraft:overworld"). The main world works too, for everything except the generator fields.
+syntax: register_world{ text | world, generator = text, dimension = text, seed = number | text, load = boolean, game_mode = text, inventory = text, gamerules = { ... }, forced_spawn = false | vec3 | location, marks = { ... }, blocks = { ... }, entering = function, leaving = function, ... }
+lead: Declares a world and how it works: it is made if it doesn't exist, loaded (unless load = false) and gets its settings at every load of the scripts. Players get the world's game mode and the inventory of its group whenever they get into it. The world goes first, without a field name; every other field is optional.
+arg: 1 | text · world | The world's name ("arena", "minecraft:overworld"). The main world works too, for everything except the generator fields.
 arg: generator? | text | "void", "flat", "normal", "large_biomes", "amplified" or "dimension" (the generator of the dimension below, for example a datapack's own terrain). Used for new terrain: chunks made before stay as they are. Default for a new world: "normal"; an existing world keeps its own unless you give one.
 arg: dimension? | text | The dimension the world is like: sky, light, height, beds, ceiling. "overworld" (the default for a new world), "the_nether", "the_end", or a datapack's ("mypack:skylands", from data/mypack/dimension/skylands.json). With generator = "dimension" its terrain too.
 arg: biome? | text | Only with generator "void" or "flat": the biome everywhere. With another generator it is ignored (yellow warning).
@@ -174,7 +189,7 @@ returns: nothing
 note: Only while scripts load (at the top of a file), like register_block{ }. Copies made by copy_world{ } follow the registration of the world they were copied from (gamerules, game mode, group, forced spawn, marks, blocks, entering and leaving), so one register_world{ } covers arena_1 to arena_50. Unregistered worlds are in group "default" and keep vanilla's game mode, so register the main world too if players come back from an adventure-mode arena. A generator, dimension or seed change on a world that is loaded right now takes effect the next time it loads (the main world's comes from server.properties). Removing a register_world{ } keeps the world and its files; it just has no rules any more.
 example:
   register_world{
-    id = "arena",
+    "arena",
     generator = "void",
     biome = "cherry_grove",
     load = false,
@@ -192,13 +207,13 @@ example:
     entering = function(event)
       message{
         player = event.player,
-        text = "Welcome to " .. event.world.name,
+        text = "Welcome to " .. event.world.id,
       }
     end,
   }
 
   register_world{
-    id = "overworld",
+    "overworld",
     game_mode = "survival",
   }
 expert: Thread | main thread, like every script
@@ -210,13 +225,12 @@ expert: Time limit | not checked: it does no work in the game while loading
 status: unconfirmed
 ]]
 function lib.register_world(a)
-	needs_table(a, "register_world{}", 'register_world{ id = "arena", game_mode = "adventure" }')
+	local example = 'register_world{ "arena", game_mode = "adventure" }'
+	needs_table(a, "register_world{}", example)
 	-- FORMAT: register_world{} after loading
 	if not I.loading then error("register_world{} works only while scripts load (at the top of a file)", 2) end
+	local name = world_at(a, 1, "register_world{}", "id", example)
 	I.only(a, "register_world{}", REGISTER_TAKES, 2)
-	local name = name_of(a.id, "register_world{}", "id")
-	-- FORMAT: register_world{} without an id
-	if name == nil then error("register_world{}: id is missing (a world name like \"arena\")", 2) end
 	local id = J.world_full_id(name, "register_world{}")
 	for _, key in ipairs({ "entering", "leaving" }) do
 		-- FORMAT: entering or leaving that isn't a function
@@ -291,17 +305,17 @@ function I.world_event(kind, uuid, world, other, cause)
 	I.start_task(f, { event, n = 1 }, "register_world{} " .. kind .. " " .. world)
 end
 
-local LOAD_TAKES = I.takes(0, "id")
+local LOAD_TAKES = I.takes(1)
 --[[doc
 name: load_world{ }
 kind: doing
 group: Worlds
 words: open start world folder map arena
-syntax: load_world{ id = text | world } → world
+syntax: load_world{ text | world } → world
 lead: Loads a world from its folder and gives it. A world that is loaded already is given as it is.
-arg: id | text · world | The world's name ("arena_7"); worlds( ) lists them.
+arg: 1 | text · world | The world's name ("arena_7"); worlds( ) lists them.
 returns: world
-try: /lullaby run load_world{ id = "try_flat" }
+try: /lullaby run load_world{ "try_flat" }
 note: The server stands still while the world loads (short for a finished map). Worlds made with another environment than the overworld's (a nether-like world from another plugin) load as overworld-like.
 expert: Thread | main thread, like every script
 expert: Cost | the server stands still while it loads: 0.05–0.5 s (guess, not measured)
@@ -312,24 +326,26 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.load_world(a)
-	needs_table(a, "load_world{}", 'load_world{ id = "arena" }')
+	local example = 'load_world{ "arena" }'
+	needs_table(a, "load_world{}", example)
+	local name = world_at(a, 1, "load_world{}", "id", example)
 	I.only(a, "load_world{}", LOAD_TAKES, 2)
-	return I.world_by_id(J.world_load(name_of(a.id, "load_world{}", "id")))
+	return I.world_by_id(J.world_load(name))
 end
 
-local UNLOAD_TAKES = I.takes(0, "world", "move_to", "save")
+local UNLOAD_TAKES = I.takes(1, "move_to", "save")
 --[[doc
 name: unload_world{ }
 kind: doing
 group: Worlds
 words: close stop world arena map
-syntax: unload_world{ world = world | text, move_to = location, save = boolean } → boolean
+syntax: unload_world{ text | world, move_to = location, save = boolean } → boolean
 lead: Moves every player in the world to move_to, then unloads it. Gives false if it wasn't loaded.
-arg: world | world · text | The world, or its name.
+arg: 1 | text · world | The world's name, or the world.
 arg: move_to? | location | Where its players go. Default: the main world's spawn.
 arg: save? | boolean | Default true. false throws away every change since the last save.
 returns: boolean
-try: /lullaby run unload_world{ world = "try_flat" }
+try: /lullaby run unload_world{ "try_flat" }
 note: The main world can't be unloaded. A world_unload handler that cancels the event keeps the world loaded: then this is an error.
 expert: Thread | main thread, like every script
 expert: Cost | the server stands still while it saves: 0.05–1 s (guess, not measured)
@@ -340,39 +356,41 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.unload_world(a)
-	needs_table(a, "unload_world{}", "unload_world{ world = arena }")
+	local example = 'unload_world{ "arena" }'
+	needs_table(a, "unload_world{}", example)
+	local name = world_at(a, 1, "unload_world{}", "world", example)
 	I.only(a, "unload_world{}", UNLOAD_TAKES, 2)
 	local save = a.save
 	-- FORMAT: unload_world{} save of the wrong kind
 	if save ~= nil and type(save) ~= "boolean" then
 		error("unload_world{}: save must be true or false, got " .. I.type_name(save), 2)
 	end
-	return J.world_unload(name_of(a.world, "unload_world{}", "world"), save ~= false,
+	return J.world_unload(name, save ~= false,
 		place(a.move_to, "unload_world{}"))
 end
 
-local COPY_TAKES = I.takes(0, "from", "to", "regions", "seed")
+local COPY_TAKES = I.takes(2, "regions", "seed")
 --[[doc
 name: copy_world{ }
 kind: doing
 group: Worlds
 words: duplicate clone instance arena map template reset
-syntax: copy_world{ from = text | world, to = text, regions = boolean, seed = number | text }
+syntax: copy_world{ text | world, text, regions = boolean, seed = number | text }
 lead: Copies a world into a new one and waits until the copy is done. Everything comes along: blocks, entities, the generator and the world's settings. Load the copy with load_world{ }. The copy follows the register_world{ } of the world it was copied from (world.template gives that world).
-arg: from | text · world | The world to copy. It must be unloaded (a loaded world may be half saved).
-arg: to | text | The new world's name. It must not exist.
+arg: 1 | text · world | The world to copy (from). It must be unloaded (a loaded world may be half saved).
+arg: 2 | text | The new world's name (to). It must not exist.
 arg: regions? | boolean | Default true. false leaves the terrain out (blocks, entities, beds and villager jobs): the copy generates new terrain with its generator, everything else (settings, world.data, gamerules) comes along.
 arg: seed? | number · text | Another seed for the copy's new terrain (with regions = false: all of it).
 returns: nothing
-try: /lullaby run copy_world{ from = "try_flat", to = "try_copy" }
+try: /lullaby run copy_world{ "try_flat", "try_copy" }
 note: Only inside a task (an event handler, a command function or run{ }), because it waits. The server doesn't stand still: another thread copies. Until it is done, both names can't be loaded, copied or deleted. If the server stops or crashes during a copy, the new world isn't there (no half copies).
 example:
-  copy_world{ from = "map_castle", to = "arena_7" }
+  copy_world{ "map_castle", "arena_7" }
 
   -- a fresh survival game from the same settings, other terrain
   copy_world{
-    from = "survival_template",
-    to = "game_3",
+    "survival_template",
+    "game_3",
     regions = false,
     seed = 999,
   }
@@ -385,14 +403,16 @@ expert: Time limit | checked: it calls into the game; waiting doesn't count
 status: unconfirmed
 ]]
 function lib.copy_world(a)
-	needs_table(a, "copy_world{}", 'copy_world{ from = "map", to = "arena_1" }')
+	local example = 'copy_world{ "map", "arena_1" }'
+	needs_table(a, "copy_world{}", example)
+	local from = world_at(a, 1, "copy_world{}", "from", example)
+	local to = world_at(a, 2, "copy_world{}", "to", example)
 	I.only(a, "copy_world{}", COPY_TAKES, 2)
 	-- FORMAT: copy_world{} outside a task
 	if not I.can_wait() then
 		error("copy_world{} waits until the copy is done, so it only works inside a task (an event handler, a command or run{})", 2)
 	end
-	local job = J.world_copy(I.wire({ from = name_of(a.from, "copy_world{}", "from"), to = name_of(a.to, "copy_world{}", "to"),
-		regions = a.regions, seed = a.seed }))
+	local job = J.world_copy(I.wire({ from = from, to = to, regions = a.regions, seed = a.seed }))
 	local result = J.world_job(job)
 	while result == nil do
 		lib.wait("1t")
@@ -401,18 +421,18 @@ function lib.copy_world(a)
 	if result ~= "" then error(result, 2) end
 end
 
-local DELETE_TAKES = I.takes(0, "id", "move_to")
+local DELETE_TAKES = I.takes(1, "move_to")
 --[[doc
 name: delete_world{ }
 kind: doing
 group: Worlds
 words: remove erase destroy world folder arena map
-syntax: delete_world{ id = text | world, move_to = location }
+syntax: delete_world{ text | world, move_to = location }
 lead: Deletes a world: it is gone from the server at once, and its name is free again. A loaded one is unloaded first (not saved) and its players go to move_to.
-arg: id | text · world | The world, or its name.
+arg: 1 | text · world | The world's name, or the world.
 arg: move_to? | location | Where its players go. Default: the main world's spawn.
 returns: nothing
-try: /lullaby run delete_world{ id = "try_flat" }
+try: /lullaby run delete_world{ "try_flat" }
 note: Last chance: until the next server start, the world waits in plugins/lullaby/temp as "arena_7 (deleted 2026-11-22 21.30.05)". To get it back, move that folder into world/dimensions/minecraft, rename it to its old name and load_world{ } it. The next start deletes it for good. Works on every world except the main one, also the nether, the end and worlds made by hand or by other plugins.
 expert: Thread | main thread; temp is emptied at the next start on a worker thread ("Lullaby world files")
 expert: Cost | quick: the folder is only moved (guess 1–10 ms, not measured); its disk space is freed at the next start
@@ -423,29 +443,31 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.delete_world(a)
-	needs_table(a, "delete_world{}", 'delete_world{ id = "arena_1" }')
+	local example = 'delete_world{ "arena_1" }'
+	needs_table(a, "delete_world{}", example)
+	local name = world_at(a, 1, "delete_world{}", "id", example)
 	I.only(a, "delete_world{}", DELETE_TAKES, 2)
-	J.world_delete(name_of(a.id, "delete_world{}", "id"), place(a.move_to, "delete_world{}"))
+	J.world_delete(name, place(a.move_to, "delete_world{}"))
 end
 
-local MODIFY_WORLD_TAKES = I.takes(0, "world", "difficulty", "spawn", "gamerules")
+local MODIFY_WORLD_TAKES = I.takes(1, "difficulty", "spawn", "gamerules")
 --[[doc
 name: modify_world{ }
 kind: doing
 group: Worlds
 words: change world difficulty spawn gamerule gamerules setworldspawn
 sets: world
-syntax: modify_world{ world = world | text, difficulty = text, spawn = location, gamerules = { ... } } → boolean
+syntax: modify_world{ text | world, difficulty = text, spawn = location, gamerules = { ... } } → boolean
 lead: Changes a loaded world: the same names as the fields you read (world.difficulty, world.spawn, world.gamerules). Every value is checked before anything changes. Gives false if the world isn't loaded.
-arg: world | world · text | The world, or its name.
+arg: 1 | text · world | The world's name, or the world.
 arg: difficulty? | text | "peaceful", "easy", "normal" or "hard", for this world only (Paper keeps one per world).
 arg: spawn? | location | The world spawn, as /setworldspawn: the block the position is in, with the location's yaw and pitch.
 arg: gamerules? | table | Gamerules to change, by id: { keep_inventory = true, random_tick_speed = 0 }. Others stay. A world with a register_world{ } gets that one's gamerules again when it loads.
 returns: boolean
-try: /lullaby run modify_world{ world = me.world, gamerules = { do_daylight_cycle = false } } print(me.world.gamerules.do_daylight_cycle)
+try: /lullaby run modify_world{ me.world, gamerules = { do_daylight_cycle = false } } print(me.world.gamerules.do_daylight_cycle)
 example:
   modify_world{
-      world = "arena",
+      "arena",
       difficulty = "hard",
       gamerules = {
           keep_inventory = true,
@@ -461,15 +483,13 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.modify_world(a)
-	needs_table(a, "modify_world{}", "modify_world{ world = arena, difficulty = \"hard\" }")
+	local example = 'modify_world{ "arena", difficulty = "hard" }'
+	needs_table(a, "modify_world{}", example)
+	local name = world_at(a, 1, "modify_world{}", "world", example)
 	I.only(a, "modify_world{}", MODIFY_WORLD_TAKES, 2)
-	local w = a.world
-	if type(w) == "string" then w = lib.world(w) end
-	-- FORMAT: modify_world{} world that is not a loaded world
-	if kind_of[w] ~= "world" then
-		error("modify_world{}: world must be a loaded world or its name, got " .. (type(a.world) == "string"
-			and "\"" .. a.world .. "\" (not loaded)" or I.type_name(a.world)), 2)
-	end
+	local w = lib.world(name)
+	-- FORMAT: modify_world{} world that is not loaded
+	if w == nil then error("modify_world{}: the world \"" .. name .. "\" isn't loaded", 2) end
 	local t = { world = slot_of[w], difficulty = a.difficulty, gamerules = a.gamerules }
 	if a.spawn ~= nil then
 		-- FORMAT: modify_world{} spawn of the wrong kind

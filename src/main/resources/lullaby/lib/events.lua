@@ -126,7 +126,7 @@ group: Events
 words: listen hook monitor
 syntax: after{ "EventName", function(event) ... end, order = number }
 lead: Runs the function once the event happened and was not cancelled; event is read only. Every Paper event: the Events list.
-arg: 1 | text | The event name, or "load" or "input".
+arg: 1 | text | The event name, or Lullaby's own "load" (server ready, and after every /lullaby reload: event.cause is "start" or "reload") or "input".
 arg: 2 | function | Gets the event.
 arg: order? | number | Lower runs first; ties by load order. Default 0.
 returns: nothing
@@ -566,7 +566,7 @@ example:
   end }
 expert: Thread | main thread, like every script
 expert: Cost | runs once per start and per reload: as its handlers (guess, not measured)
-expert: Under the hood | Lullaby's own: at start the scripts load while Paper turns plugins on (before the server is ready), and the event waits for the server's first tick; at reload it fires after every script loaded and online players' commands were refreshed; event is a plain read-only table
+expert: Under the hood | Lullaby's own: at start the scripts load inside Paper's ServerLoadEvent (so scripts can't use that one: it is a red error), and this event waits for the server's first tick; at reload it fires after every script loaded and online players' commands were refreshed; event is a plain read-only table
 expert: Can fail | any write to event
 expert: Reload | it fires again after every reload, with cause "reload"
 expert: Time limit | each handler is its own task; checked: it calls into the game, so a script over script_time_limit stops here with the normal red error

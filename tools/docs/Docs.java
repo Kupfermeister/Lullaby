@@ -696,7 +696,9 @@ public final class Docs {
             for (String[] a : e.args()) {
                 for (String n : a[0].replace("?", "").split("/")) {
                     String name = n.trim();
-                    if (name.equals(object)) continue; // the argument that names the object itself
+                    // the argument that names the object itself: by name (modify_entity{ entity = }) or as the first
+                    // value (modify_world{ "arena", ... })
+                    if (name.equals(object) || name.equals("1")) continue;
                     if (o.fields().stream().noneMatch(fl -> fl[0].equals(name))) {
                         bad.add(e.f().get("src") + "  " + e.id() + ": argument " + name + " is no field of " + object
                                 + " (sets: " + object + ")");

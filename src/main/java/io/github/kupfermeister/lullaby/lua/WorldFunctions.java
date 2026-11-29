@@ -51,7 +51,7 @@ final class WorldFunctions {
         WorldRules rules = engine.worldRules();
         // A world name -> its full id ("Arena" -> "minecraft:arena"), checked; argument 2: the function for errors.
         add(lua, "world_full_id", L -> {
-            push(L, Worlds.fullId(string(L, 2), "id", string(L, 1)));
+            push(L, Worlds.fullId(string(L, 2), "the world", string(L, 1)));
             return 1;
         });
         // All register_world{ } of a load at once (a wire list); gives the problems, one per line.

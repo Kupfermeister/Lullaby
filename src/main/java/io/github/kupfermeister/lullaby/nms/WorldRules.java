@@ -171,7 +171,7 @@ public final class WorldRules {
             String file = String.valueOf(t.hash.remove("file")), line = String.valueOf(t.hash.remove("line"));
             Fields a = new Fields("register_world{}", t);
             try {
-                String id = Worlds.fullId("register_world{}", "id", a.text("id", null));
+                String id = Worlds.fullId("register_world{}", "the world", a.text("id", null));
                 // FORMAT: the same world registered twice
                 if (next.containsKey(id)) throw new IllegalArgumentException("register_world{}: \"" + Worlds.shortId(id)
                         + "\" is registered twice");

@@ -435,15 +435,15 @@ group: Guide
 words: world worlds arena arenas map maps instance copy reset round void minigame template
 lead: Build a map once, play in a fresh copy every round.
 text:
-  First make the map: `create_world{ id = "arena_map", generator = "void" }` once (a command is handy), build in it, then `unload_world{ world = "arena_map" }`. Keep it unloaded: only an unloaded world can be copied.
+  First make the map: `create_world{ "arena_map", generator = "void" }` once (a command is handy), build in it, then `unload_world{ "arena_map" }`. Keep it unloaded: only an unloaded world can be copied.
   ```
   -- scripts/arena.lua
   local function new_round()
     for _, world in ipairs(worlds()) do                -- the old round's arena, also after a restart
-      if world.name == "arena" then delete_world{ id = world } end
+      if world.id == "arena" then delete_world{ world } end
     end
-    copy_world{ from = "arena_map", to = "arena" } -- waits; the server keeps running
-    local arena = load_world{ id = "arena" }
+    copy_world{ "arena_map", "arena" } -- waits; the server keeps running
+    local arena = load_world{ "arena" }
     for _, player in ipairs(online_players()) do
       teleport{ entity = player, location = location(arena, vec3(0.5, 65, 0.5)) }
     end

@@ -85,9 +85,8 @@ syntax: world( "overworld" ) → world | nil
 lead: A loaded world by its id: "overworld" means "minecraft:overworld". nil if there is none (worlds( ) gives every world, also unloaded ones). Each world exists once, so == works.
 arg: id | text · world | The world's id (a world is returned as is).
 returns: world · nil
-field: id | text | The full id: "minecraft:arena_7".
-field: name | text | The name create_world{ } and load_world{ } take: "arena_7" (the id without "minecraft:"; another namespace stays: "myserver:arena_7").
-field: loaded | boolean | Whether the world is loaded right now. Worlds from worlds( ) can be unloaded; id, name and loaded work then too.
+field: id | text | The name every world function takes: "arena_7" ("minecraft:" left out; another namespace stays: "myserver:arena_7"). location.dimension has the full id.
+field: loaded | boolean | Whether the world is loaded right now. Worlds from worlds( ) can be unloaded; id and loaded work then too.
 field: marks | table · nil | The marks of its register_world{ } (a copy: its template's), a fresh copy each read; nil if it has no register_world{ }. Works for unloaded worlds too.
 field: template | world · nil | For a copy made by copy_world{ }: the world it follows (the first one in a chain of copies). nil if it isn't a copy. Works for unloaded worlds too.
 field: seed | number · nil | The world's seed. nil while it isn't loaded (so for every field below).

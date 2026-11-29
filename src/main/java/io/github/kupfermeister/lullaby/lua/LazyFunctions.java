@@ -71,6 +71,14 @@ final class LazyFunctions {
             push(L, Codecs.itemText(slots.get(slot(L, 1))));
             return 1;
         });
+        add(lua, "item_type_id", L -> {
+            push(L, Codecs.itemTypeId(string(L, 1)));
+            return 1;
+        });
+        add(lua, "item_type_info", L -> {
+            L.push(Codecs.itemTypeInfo(string(L, 1)));
+            return 1;
+        });
         add(lua, "item_matches", L -> {
             L.push(Codecs.itemMatches(slots.get(slot(L, 1)), slots.get(slot(L, 2))));
             return 1;

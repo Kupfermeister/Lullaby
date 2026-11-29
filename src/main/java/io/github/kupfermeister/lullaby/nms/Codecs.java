@@ -456,6 +456,50 @@ public final class Codecs {
         return text.toString();
     }
 
+    // ---- item types (item_type( ): an item kind, its defaults and its class's fields) ----
+
+    /** The full id of an item kind ("stone" -> "minecraft:stone"); an unknown or non-id text is an error. */
+    public static String itemTypeId(String text) {
+        Identifier key = Identifier.tryParse(text);
+        // FORMAT: item_type( ) of text that is no known item id
+        if (key == null || BuiltInRegistries.ITEM.getOptional(key).isEmpty()) throw new IllegalArgumentException("unknown item " + text);
+        return key.toString();
+    }
+
+    /**
+     * One item kind as wire bytes: { components = its defaults (vanilla's patch shape against nothing, so every
+     * default is in it), tags = list of ids, fields = { name = value } (ItemFields), texts = list of the field names
+     * whose value is a text component in codec shape, names = every field name, also of fields holding nothing }. The
+     * id must come from {@link #itemTypeId}.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static ByteBuffer itemTypeInfo(String id) {
+        Item item = BuiltInRegistries.ITEM.getValue(Identifier.parse(id));
+        DataComponentPatch.Builder defaults = DataComponentPatch.builder();
+        for (var typed : item.components()) defaults.set((DataComponentType) typed.type(), typed.value());
+        List<Object> tags = new ArrayList<>();
+        BuiltInRegistries.ITEM.wrapAsHolder(item).tags().forEach(t -> tags.add(t.location().toString()));
+        Map<Object, Object> fields = new LinkedHashMap<>();
+        List<Object> texts = new ArrayList<>();
+        List<Object> names = new ArrayList<>(); // every field this kind has, also those holding nothing (nil in Lua)
+        ItemFields.read(item).forEach((name, value) -> {
+            names.add(name);
+            if (value instanceof Component c) {
+                fields.put(name, get(ComponentSerialization.CODEC.encodeStart(ops(), c)));
+                texts.add(name);
+            } else if (value != null) {
+                fields.put(name, value instanceof List<?> l ? new ArrayList<Object>(l) : value instanceof Integer i ? (double) i : value);
+            }
+        });
+        Map<Object, Object> out = new LinkedHashMap<>();
+        out.put("components", patchOut(defaults.build()));
+        out.put("tags", tags);
+        out.put("fields", fields);
+        out.put("texts", texts);
+        out.put("names", names);
+        return Wire.write(out);
+    }
+
     public static int itemCount(ItemStack stack) {
         return stack.getCount();
     }

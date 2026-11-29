@@ -57,7 +57,9 @@ end
 -- item_stacks inside a table (a show_item hover's item = ...) need their CURRENT Java slot on the wire: mark() finds
 -- them (each table visited once, so loops can't hang it), puts the slot at it[true] for the encoder and remembers
 -- what to undo. Small values (vec3, ...) are not looked into, so a list of 4096 vec3 costs one check per entry.
-local marked, helpers, seen = {}, {}, {}
+-- An item_type inside a table goes as its id (item text, which Java takes wherever it takes an item): mark() puts
+-- the id in its place and remembers the swap in `swapped` (table, key, item_type, ...) to put it back.
+local marked, helpers, seen, swapped = {}, {}, {}, {}
 local ITEM -- set below
 local function mark(t, level)
 	seen[t] = true
@@ -65,7 +67,11 @@ local function mark(t, level)
 	for key, value in raw_next, t do
 		if type(value) == "table" and not seen[value] then
 			local meta = meta_of(value)
-			if meta == ITEM then
+			if meta == I.TYPE_META then
+				local n = #swapped
+				swapped[n + 1], swapped[n + 2], swapped[n + 3] = t, key, value
+				rawset(t, key, rawget(value, 1)) -- changing an existing key's value while traversing is allowed
+			elseif meta == ITEM then
 				seen[value] = true
 				local slot, helper = I.item_java(value)
 				rawset(value, true, slot)
@@ -94,7 +100,7 @@ function I.wire(value)
 		for i = #helpers, 1, -1 do I.release(helpers[i]); helpers[i] = nil end
 	end
 	depth = depth + 1
-	local first = #marked + 1
+	local first, first_swap = #marked + 1, #swapped + 1
 	local ok, err = true, nil
 	if type(value) == "table" then ok, err = pcall(mark, value, 1) end
 	local bytes
@@ -104,6 +110,10 @@ function I.wire(value)
 		if ok then bytes = encoder:get() end
 	end
 	for i = #marked, first, -1 do rawset(marked[i], true, nil); marked[i] = nil end
+	for i = #swapped - 2, first_swap, -3 do
+		rawset(swapped[i], swapped[i + 1], swapped[i + 2])
+		swapped[i], swapped[i + 1], swapped[i + 2] = nil, nil, nil
+	end
 	depth = depth - 1
 	if depth == 0 then for t in raw_next, seen do seen[t] = nil end end
 	if not ok then
@@ -178,7 +188,8 @@ I.new_item = new_item
 ITEM.__index = function(it, key)
 	local load = PARTS[key]
 	if not load then
-		I.no_field("item_stack", key, "id, count, components", 2)
+		if key == "type" then return lib.item_type(it.id) end -- read fresh: it.id can change
+		I.no_field("item_stack", key, "id, count, components, type", 2)
 	end
 	local parts = loaded[it]
 	if parts[key] then return nil end -- set to nil by the script
@@ -191,6 +202,8 @@ ITEM.__index = function(it, key)
 end
 
 ITEM.__newindex = function(it, key, value)
+	-- FORMAT: a script writes it.type
+	if key == "type" then error("item_stack.type can't be changed: set it.id (it.id = t.id for an item_type t)", 2) end
 	if not PARTS[key] then error(format(NO_FIELD, tostring(key)), 2) end
 	if key == "components" and type(value) == "table" then value = as_components(value) end
 	loaded[it][key] = true
@@ -263,9 +276,9 @@ kind: reading
 group: Items
 also: components
 words: item give stack
-syntax: item_stack( "diamond_sword[damage=5]" | table | item_stack )
-lead: An item stack from vanilla's item text, a table { id = , count = , components = } (vanilla's ItemStack codec), or a copy of another item stack. The empty stack is nil. Each item stack is your own copy: changing it changes nothing in the game until you give it back.
-arg: item | text · table · item_stack | The item.
+syntax: item_stack( "diamond_sword[damage=5]" | table | item_stack | item_type )
+lead: An item stack from vanilla's item text, a table { id = , count = , components = } (vanilla's ItemStack codec), a copy of another item stack, or one item of an item_type. The empty stack is nil. Each item stack is your own copy: changing it changes nothing in the game until you give it back.
+arg: item | text · table · item_stack · item_type | The item.
 returns: item_stack
 field: id | text | The item's id, like "minecraft:diamond_sword". Can be changed.
 set: id | it.id = "diamond_sword" (your copy)
@@ -273,6 +286,7 @@ field: count | number | How many. Can be changed.
 set: count | it.count = 5 (your copy)
 field: components | table | EXACTLY vanilla's patch: only the changes against the item type's defaults, keys as vanilla writes them ("minecraft:custom_name"); a removed default is ["!minecraft:food"] = { }. Short keys work too (it.components.custom_name). Can be changed, in place or as a whole table.
 set: components | it.components = { ... } or it.components.custom_name = ... (your copy)
+field: type | item_type | Its kind (item_type( ) of its id): the defaults, tags and class settings. Change the kind with it.id.
 method: a == b | boolean | Vanilla's ItemStack.matches: same item, count and components.
 expert: Thread | main thread, like every script
 expert: Cost | 10–100 µs to make one; it.id 1–5 µs; it.components first touch 10–100 µs (guess, not measured)
@@ -294,10 +308,11 @@ function lib.item_stack(x)
 	end
 	if t == "table" then
 		if meta_of(x) == ITEM then return with_slot(x, function(slot) return new_item(J.slot_copy(slot)) end) end
+		if meta_of(x) == I.TYPE_META then return new_item(J.item_parse(rawget(x, 1))) end
 		return new_item(J.item_from_table(I.wire(x)))
 	end
 	-- FORMAT: wrong argument for item_stack()
-	error("item_stack needs item text like \"diamond_sword[damage=5]\", a table or an item_stack, got "
+	error("item_stack needs item text like \"diamond_sword[damage=5]\", a table, an item_stack or an item_type, got "
 		.. I.type_name(x), 2)
 end
 
@@ -747,6 +762,99 @@ function lib.from_json(text, type_name)
 end
 
 -- ---------------------------------------------------------------------------------------------------------------
+-- item_type: an item kind (vanilla's Item), one table per id, so == is free. Its parts come from Java as one wire
+-- string on the first read (J.item_type_info) and are decoded again for each read, so every read is your own copy.
+-- ---------------------------------------------------------------------------------------------------------------
+
+local TYPE = { __metatable = false }
+kind_by_meta[TYPE] = "item_type"
+I.TYPE_META = TYPE
+local types = {}                                      -- full id -> item_type (kept: there are only so many items)
+local type_bytes = setmetatable({}, { __mode = "k" }) -- item_type -> its wire string, once read
+
+local function type_info(t)
+	local bytes = type_bytes[t]
+	if not bytes then
+		bytes = J.item_type_info(rawget(t, 1))
+		type_bytes[t] = bytes
+	end
+	return buffer.decode(bytes)
+end
+
+local function type_has(info)
+	local names = { "id", "components", "tags" }
+	for _, name in ipairs(info.names) do names[#names + 1] = name end
+	return table.concat(names, ", ")
+end
+
+TYPE.__index = function(t, key)
+	if key == "id" then return rawget(t, 1) end
+	local info = type_info(t)
+	if key == "components" then return setmetatable(info.components, COMPONENTS) end
+	if key == "tags" then return info.tags end
+	local value = info.fields[key]
+	if value ~= nil then
+		for _, name in ipairs(info.texts) do
+			if name == key then return setmetatable(value, COMPONENT) end
+		end
+		return value
+	end
+	for _, name in ipairs(info.names) do
+		if name == key then return nil end -- a field this kind has, holding nothing
+	end
+	I.no_field("item_type", key, type_has(info), 2)
+end
+TYPE.__newindex = function(_, key)
+	-- FORMAT: a script writes into an item_type
+	error("item_type values can't be changed (." .. tostring(key) .. ")", 2)
+end
+TYPE.__tostring = function(t) return rawget(t, 1) end
+
+--[[doc
+name: item_type( )
+kind: reading
+group: Items
+also: item_stack
+words: item kind defaults block placer bucket
+syntax: item_type( "stone" | item_stack | item_type )
+lead: An item kind, like stone or diamond_sword: what every item of that kind is before its own changes. Its default components, its tags and the settings of its Java class that /give can't change (the block it places, the fluid of a bucket, the entity of a boat, what crafting leaves). Each kind exists once, so == works. Works wherever an item is taken: item_stack(item_type("stone")) is one stone.
+arg: item | text · item_stack · item_type | An item id ("stone", "minecraft:stone"), or an item_stack (its kind).
+returns: item_type
+field: id | text | The full id, like "minecraft:stone".
+field: components | components | Every default component, keys as vanilla writes them: t.components["minecraft:max_stack_size"] == 64 (short keys work too). Your own copy.
+field: tags | list of text | Its item tags, like "minecraft:stone_tool_materials". Your own copy.
+field: <field> | text · number · boolean · text_component · list | The settings of its Java class by Mojang's names in snake_case, only where vanilla's class has them: block (what it places: "minecraft:stone"), wall_block and attachment_direction (torches, signs, heads), content (a bucket's fluid), type or entity_type (the entity of mob buckets, minecarts, paintings, boats; vanilla names it differently per class), empty_sound, place_sound, can_interact_with and consume_item_damage (carrot on a stick), the texts and icons of smithing templates; every item has crafting_remaining_item (what crafting leaves, as item text; nil: nothing) and description_id (its translation key). Reading one this kind doesn't have is an error listing the ones it has.
+method: tostring(t) | text | The id.
+method: a == b | boolean | The same kind (each exists once).
+expert: Thread | main thread, like every script
+expert: Cost | the first read of a kind's parts asks Java once, 20–200 µs; then each read 2–20 µs (it decodes your copy) (guess, not measured)
+expert: Under the hood | vanilla's item registry: the item's bound default components through vanilla's codecs, its holder's tags, and reflection over its class's final fields (nms/ItemFields.java)
+expert: Can fail | unknown item id; text with components ("stone[damage=1]") is no id
+expert: Reload | made new after reload
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+status: unconfirmed
+]]
+function lib.item_type(x)
+	local meta = meta_of(x)
+	if meta == TYPE then return x end
+	local id
+	if meta == ITEM then
+		id = x.id
+	elseif type(x) == "string" then
+		id = J.item_type_id(x)
+	else
+		-- FORMAT: wrong argument for item_type()
+		error("item_type needs an item id like \"stone\", an item_stack or an item_type, got " .. I.type_name(x), 2)
+	end
+	local t = types[id]
+	if not t then
+		t = setmetatable({ id }, TYPE)
+		types[id] = t
+	end
+	return t
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
 -- pairs and next (LuaJIT ignores __pairs, so Lullaby has its own; core.lua puts them into the sandbox)
 -- ---------------------------------------------------------------------------------------------------------------
 
@@ -754,7 +862,7 @@ local function load_all(t)
 	local meta = meta_of(t)
 	if meta == ITEM then
 		for part in raw_next, PARTS do local _ = t[part] end
-	elseif meta == I.STATE_META then
+	elseif meta == I.STATE_META or meta == I.TYPE_META then
 		return false
 	end
 	return true

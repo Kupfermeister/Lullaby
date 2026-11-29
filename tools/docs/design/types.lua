@@ -238,6 +238,15 @@ T.item_stack = {
 		.. "is /give's form: the item text, then the count unless 1; == is vanilla's ItemStack.matches. Live item stacks are "
 		.. "rejected: vanilla swaps stack objects, so a live one would silently stop tracking.",
 }
+T.item_type = {
+	kind = "value", impl = "interned", vanilla = "net.minecraft.world.item.Item",
+	fields = { id = "full id", components = "components (every default)", tags = "list of ids",
+		["<field>"] = "its class's final fields by Mojang's names (nms/ItemFields.java): block, content, type, ..." },
+	accepts = "item_type, item id text (\"stone\"), item_stack (its kind)",
+	note = "one table per id (== is free). Accepted wherever an item is taken (item_stack( ), equipment, display "
+		.. "items, inventory slots): inside a wire table it goes as its id. Every part read is your own copy. "
+		.. "Asked for by jft 2026-11-29 as the reading side of register_item{ }.",
+}
 T.components = {
 	kind = "value", impl = "lazy", vanilla = "net.minecraft.core.component.DataComponentPatch",
 	fields = { ["<component id>"] = "its value in codec shape (\"custom_name\" and \"minecraft:custom_name\" both work)" },

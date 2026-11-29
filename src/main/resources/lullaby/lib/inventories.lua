@@ -149,7 +149,7 @@ syntax: modify_inventory_slot{ inventory = inventory, slot = number | text, item
 lead: Puts an item into one slot of an inventory, replacing what is there; item = nil (or left out) empties the slot. Works on the live inventory, on a group's saved one and on offline players.
 arg: inventory | inventory | Which one: player.inventory, player.ender_chest, player.inventory{ world = "arena" }, ...
 arg: slot | number · text | The slot, as item_in_slot takes it ("hotbar.0", "armor.head", 40, ...).
-arg: item? | item_stack · text · table · nil | The item: an item_stack, item text like "diamond_sword[damage=5]" or a codec table (as item_stack( ) takes them). A copy goes in. nil: the slot is emptied.
+arg: item? | item_stack · item_type · text · table · nil | The item: an item_stack, an item_type (one of that kind), item text like "diamond_sword[damage=5]" or a codec table (as item_stack( ) takes them). A copy goes in. nil: the slot is emptied.
 returns: nothing
 try: /lullaby run modify_inventory_slot{ inventory = me.inventory, slot = "armor.head", item = "carved_pumpkin" }
 example:

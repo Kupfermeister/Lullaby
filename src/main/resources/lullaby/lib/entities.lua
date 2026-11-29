@@ -369,7 +369,7 @@ arg: xp_level? | number | Players only. The XP level, as /xp set ... levels.
 arg: display_data? | table | Display entities only (text_display, item_display, block_display). What it shows, how big, turned, lit, animated: see display_data. Only the entries given change.
 arg: baby? | boolean | Mobs that have babies only. true: a baby; false: grown up.
 arg: scoreboard_tags? | list of text | Its scoreboard tags, all at once (the old ones go): { "red_team", "boss" }. No spaces in a tag, at most 1024.
-arg: equipment? | table | Entities with health only. Slots to fill, by vanilla's names (mainhand, offhand, head, chest, legs, feet, body, saddle): an item_stack, item text ("diamond_helmet") or false to empty it. Slots not given stay.
+arg: equipment? | table | Entities with health only. Slots to fill, by vanilla's names (mainhand, offhand, head, chest, legs, feet, body, saddle): an item_stack, an item_type, item text ("diamond_helmet") or false to empty it. Slots not given stay.
 arg: gamemode? | text | Players only. "survival", "creative", "adventure" or "spectator", as /gamemode.
 arg: flying? | boolean | Players only. Starts or stops flying (only works while can_fly).
 arg: can_fly? | boolean | Players only. May fly (false also stops flying).
@@ -868,7 +868,7 @@ field: shadow | table | { radius = blocks, strength = 0 to 1 }. Default no shado
 field: size | table | { width = , height = } of its culling box: it isn't drawn when that box is off screen. 0 (default): never culled.
 field: glow_color | color · false | The color of its glowing outline (with glowing = true): color("red"), color("#ff8800"), or one RGB number (0xFF0000 is red); its alpha is ignored. Reads back as a color. false: the team color (default).
 field: text | table | Text displays: { text = text or text_component (what it shows, literal), line_width = pixels before a line breaks (default 200), background = color or ARGB number (color("#00000040") or 0x40000000 is vanilla's see-through black; 0: none; reads back as a color), opacity = 0 to 255 (255 default), shadow = boolean, see_through = boolean (seen through blocks), default_background = boolean (the chat's background), alignment = "center" | "left" | "right" }.
-field: item | table | Item displays: { item = item_stack or item text ("diamond_sword[damage=5]"), display = how it is held: "none" (default), "thirdperson_lefthand", "thirdperson_righthand", "firstperson_lefthand", "firstperson_righthand", "head", "gui", "ground", "fixed" }.
+field: item | table | Item displays: { item = item_stack, item_type or item text ("diamond_sword[damage=5]"), display = how it is held: "none" (default), "thirdperson_lefthand", "thirdperson_righthand", "firstperson_lefthand", "firstperson_righthand", "head", "gui", "ground", "fixed" }.
 field: block_state | block_state · text | Block displays: the block it shows ("oak_stairs[facing=east]").
 example:
   modify_entity{ entity = sign, display_data = {

@@ -77,7 +77,6 @@ public final class Lullaby extends JavaPlugin {
             return;
         }
 
-        DevCape.start(this); // first, so every other cape/skin change overrides it (DevCape.java)
         io.github.kupfermeister.lullaby.nms.CustomBlocks.start(this, getDataPath());
         io.github.kupfermeister.lullaby.nms.EntityKinds.start(this); // mobs of a register_entity{ } kind, as they enter a world
         getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> {
@@ -128,6 +127,7 @@ public final class Lullaby extends JavaPlugin {
         // The load event at start: plugins turn on before the server is ready, so it waits for the first tick (the
         // scheduler runs it then, as the console says "Done"; Paper drops it if the plugin stops before that tick).
         getServer().getScheduler().runTask(this, () -> engine.afterLoad(started, "start", null));
+        DevCape.start(this); // last of Lullaby's own parts (DevCape.java)
 
         tickTarget = engine;
         blocksOn = true;

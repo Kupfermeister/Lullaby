@@ -16,9 +16,14 @@ import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
  * Author cape (jft 2026-11-29): the Lullaby author's account (by UUID, so a look-alike name on an offline server
  * never gets it) logs in wearing this cape, as if it were the account's own cape.
  *
- * <p>Weak on purpose: it is put into the login profile at the earliest step (pre-login), at the lowest priority, and
- * registered first thing in onEnable. Every other plugin that sets skins or capes (at pre-login or later, e.g. a
- * skin plugin on join) runs after it and simply replaces it. The account's skin stays as it is; only CAPE is set.
+ * <p>Strong against other plugins, weak inside Lullaby (jft 2026-11-29): it is put into the login profile at the
+ * earliest step (pre-login), at MONITOR, the last Bukkit stage, so it lands after every other plugin's pre-login
+ * profile change. (MONITOR is meant for watching only; this is the one deliberate change there, and it only ever
+ * touches this one account.) Inside Lullaby it is the last part registered (end of startAfterWorlds), and scripts
+ * can't change the login profile at all (event.player_profile is read-only), but a script that gives the player
+ * another skin later (the profile field) still replaces it. Plugins that change skins after joining (skin plugins
+ * that refresh on join) replace it too: those come later than any login step. The account's skin stays as it is;
+ * only CAPE is set.
  * The changed texture has no Mojang signature anymore (the game doesn't need one, see nms/Textures.java).
  */
 final class DevCape {
@@ -31,8 +36,9 @@ final class DevCape {
 
     static void start(Lullaby plugin) {
         plugin.getServer().getPluginManager().registerEvent(AsyncPlayerPreLoginEvent.class, new org.bukkit.event.Listener() { },
-                EventPriority.LOWEST, (listener, e) -> {
+                EventPriority.MONITOR, (listener, e) -> {
                     if (!(e instanceof AsyncPlayerPreLoginEvent pre) || !OWNER.equals(pre.getUniqueId())) return;
+                    if (pre.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) return; // kicked anyway
                     try {
                         PlayerProfile profile = pre.getPlayerProfile();
                         profile.setProperty(new ProfileProperty("textures", withCape(profile)));

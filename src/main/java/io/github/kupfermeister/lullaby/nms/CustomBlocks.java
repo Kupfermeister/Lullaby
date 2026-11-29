@@ -58,7 +58,6 @@ import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkPacketData;
 import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
-import net.minecraft.network.protocol.game.ClientboundBlockDestructionPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelEventPacket;
 import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
@@ -137,7 +136,7 @@ import org.bukkit.plugin.Plugin;
  * shows there; particles = false drops them, break_sound and hit_sound turn 2001 into the particles-only 2014 and 2020
  * into 2019.</li>
  * <li><b>Mining.</b> The game works out mining speed from the block it is shown. With {@code custom_hardness} on,
- * the server does all mining ({@link BreakSpeed}). With it off, a block whose appearance mines differently is
+ * the server does all mining ({@link BreakSpeed}, with the config's mining_speed formula). With it off, a block whose appearance mines differently is
  * refused (red error) and shown as itself.</li>
  * <li><b>Bukkit.</b> Its Material list is fixed (a Java enum): {@code getType()} gives the carrier's. Paper's block
  * registry (BlockType) does have the new block.</li>
@@ -286,27 +285,16 @@ public final class CustomBlocks {
         return ruled.equals(id) ? null : worldHardness.get(Nms.worldKey(ruled));
     }
 
-    /** Whether the state has another hardness in that world than its own. Main thread. */
-    public static boolean hasWorldHardness(Level level, BlockState state) {
-        float[] h = hardnessIn(level);
-        int id = Block.getId(state);
-        return h != null && id >= 0 && id < h.length && !Float.isNaN(h[id]);
-    }
-
     /**
-     * Mining progress per tick, as vanilla works it out (BlockBehaviour.getDestroyProgress: the player's speed on the
-     * block over its hardness, over 30 with the right tool for drops or 100 without; hardness -1 never), with the
-     * world's hardness instead of the block's when register_world{ blocks = } gives one (a copy: its template's). Vanilla has no other way to
-     * take a hardness per world, so this is its formula with that one input changed. Main thread.
+     * The hardness the server mines this block with (the config's mining_speed gets it, BreakSpeed): the world's own
+     * when register_world{ blocks = } gives one (a copy: its template's), else the block's (vanilla's destroySpeed).
+     * Main thread.
      */
-    public static float destroyProgress(BlockState state, ServerPlayer player, BlockPos pos) {
+    public static float hardness(BlockState state, ServerPlayer player, BlockPos pos) {
         float[] h = hardnessIn(player.level());
         int id = Block.getId(state);
-        if (h == null || id < 0 || id >= h.length || Float.isNaN(h[id])) return state.getDestroyProgress(player, player.level(), pos);
-        float hardness = h[id];
-        if (hardness == -1.0F) return 0.0F;
-        int modifier = player.hasCorrectToolForDrops(state) ? 30 : 100;
-        return player.getDestroySpeed(state) / hardness / modifier;
+        if (h != null && id >= 0 && id < h.length && !Float.isNaN(h[id])) return h[id];
+        return state.getDestroySpeed(player.level(), pos);
     }
 
     // ---- the ledger and registration (plugin load, main thread, before any world) --------------------------------
@@ -1257,12 +1245,6 @@ public final class CustomBlocks {
                 // that field, or the packet is dropped. break_sound given: its type becomes vanilla's particles-only
                 // break event (2014, the same block state field; vanilla's straw bed breaks this way), and a sound
                 // table goes out after it as vanilla's sound packet at the block.
-                // Vanilla's crack stage of another player's mining comes from the block's own hardness; a block with a
-                // world's own hardness gets the server's stage in that field (BreakSpeed works it out).
-                case ClientboundBlockDestructionPacket d when d.getProgress() >= 0 && BreakSpeed.stage(d.getId()) != null
-                        && BreakSpeed.stage(d.getId()) != d.getProgress() -> {
-                    return new ClientboundBlockDestructionPacket(d.getId(), d.getPos(), BreakSpeed.stage(d.getId()));
-                }
                 case ClientboundLevelEventPacket e when e.getType() == 2001 -> {
                     int fx = m.effect(e.getData());
                     if (fx == -1) return null;

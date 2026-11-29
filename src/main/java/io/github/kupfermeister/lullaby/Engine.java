@@ -138,6 +138,21 @@ public final class Engine {
         worlds.rules(worldRules);
         worldRules.listen(plugin, this::worldEvent);
         ClientEntities.plugin(plugin); // its persist listeners
+        io.github.kupfermeister.lullaby.nms.BreakSpeed.formula(this::miningSpeed);
+    }
+
+    /**
+     * The config's mining_speed for one player mining one block (BreakSpeed, with custom_hardness on): progress per
+     * tick. 0 (nothing is mined) while no Lua state is loaded; Lua reports the config's own errors and gives 0 then.
+     */
+    private double miningSpeed(io.github.kupfermeister.lullaby.nms.BreakSpeed.Mining m) {
+        if (runtime == null) return 0;
+        try {
+            return runtime.miningSpeed(m);
+        } catch (RuntimeException e) {
+            internalError("mining_speed", e);
+            return 0;
+        }
     }
 
     public Worlds worlds() {

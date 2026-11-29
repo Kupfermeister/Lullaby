@@ -339,7 +339,7 @@ lead: Declares a new block (an id with its own namespace, like "lullaby:ruby_ore
 arg: id | text | "namespace:name" for a new block; a vanilla id ("stone") to change that block; "#tag" ("#stairs", "#minecraft:logs") for every block in that block tag; "*" for every block (air excepted). A group takes every field except carrier; its appearance shows every block of the group as that one (["*"] with appearance = "stone": a world of stone), and a block's own register_block{ } appearance wins over it.
 arg: carrier? | text · block_state | New blocks only (needed): the vanilla block it copies and is saved as.
 arg: appearance? | text · block_state | The vanilla block players see. Default: the carrier (a vanilla block: itself). A vanilla block may take one of its own states: register_block{ id = "red_mushroom_block", appearance = "red_mushroom_block" } shows every mushroom block with all faces, so its other states can be the appearances of new blocks.
-arg: hardness? | number | How long it takes to mine, as vanilla counts it (stone 1.5, obsidian 50). 0: breaks at once, -1: never.
+arg: hardness? | number | How long it takes to mine, as vanilla counts it (stone 1.5, obsidian 50). 0: breaks at once, -1: never. With custom_hardness on, the config's mining_speed gets it as m.hardness.
 arg: requires_tool? | boolean | Drops only when mined with the right tool (which tools are right: tags).
 arg: tags? | list of text | Its block tags, replacing all others, like { "mineable/pickaxe", "needs_iron_tool" }: these decide which tool mines it fast and which is right for drops (as in vanilla), and what else treats it specially.
 arg: explosion_resistance? | number | Vanilla's blast resistance (stone 6, obsidian 1200).

@@ -38,6 +38,7 @@ public final class LuaRuntime {
     private final int internals; // registry reference to the I table
     private final int dispatch;  // registry reference to I.dispatch (called for every event: no lookup by name)
     private final int dispatchInput; // the same for I.dispatch_input (Lullaby's own input event)
+    private final int miningSpeed; // the same for I.mining_speed (every tick for each player mining)
 
     public LuaRuntime(Engine engine) throws IOException {
         watchdog = engine.watchdog();
@@ -66,6 +67,40 @@ public final class LuaRuntime {
         dispatch = lua.ref();
         pushInternal("dispatch_input");
         dispatchInput = lua.ref();
+        pushInternal("mining_speed");
+        miningSpeed = lua.ref();
+    }
+
+    /**
+     * The config's mining_speed (core.lua I.mining_speed, nms/BreakSpeed.java): progress per tick, 0 or more. Lua gets
+     * plain values only: the player's UUID, the world, x, y, z, the state number, then vanilla's values in
+     * BreakSpeed.Mining's order.
+     */
+    public double miningSpeed(io.github.kupfermeister.lullaby.nms.BreakSpeed.Mining m) {
+        int top = lua.getTop();
+        try {
+            lua.refGet(miningSpeed);
+            lua.push(m.player().getUUID().toString());
+            LuaText.push(lua, m.player().level().dimension().identifier().toString());
+            lua.push(m.pos().getX());
+            lua.push(m.pos().getY());
+            lua.push(m.pos().getZ());
+            lua.push(net.minecraft.world.level.block.Block.getId(m.state()));
+            lua.push((double) m.hardness());
+            lua.push((double) m.toolSpeed());
+            lua.push(m.correctToolForDrops());
+            lua.push(m.miningEfficiency());
+            lua.push(m.haste());
+            lua.push(m.miningFatigue());
+            lua.push(m.blockBreakSpeed());
+            lua.push(m.submergedMiningSpeed());
+            lua.push(m.eyesInWater());
+            lua.push(m.onGround());
+            enterLua("mining_speed (config)", 16, 1);
+            return lua.toNumber(-1);
+        } finally {
+            lua.setTop(top);
+        }
     }
 
     /** Loads every script; returns how many files loaded. */

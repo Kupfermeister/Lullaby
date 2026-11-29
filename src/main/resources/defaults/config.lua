@@ -65,11 +65,33 @@ return {
   lullablend_bind = "0.0.0.0",
 
   -- Server-side mining (for blocks register_block{ } changes, so no game mines them wrongly). true: every player's
-  -- game is told it can't mine anything (its break speed attribute is always 0) and the server mines every block the
-  -- vanilla way, so a lagging player breaks late, never wrongly (creative players still break by themselves). The
-  -- server's own value never changes. false (the default): off; then register_block{ } refuses an appearance that
-  -- would mine at another speed than the block itself (red error).
+  -- game is told it can't mine anything (its break speed attribute is always 0) and the server mines every block with
+  -- mining_speed below, so a lagging player breaks late, never wrongly (creative players still break by themselves).
+  -- The server's own value never changes. false (the default): off; then the games mine the vanilla way, mining_speed
+  -- is not used, and register_block{ } refuses an appearance that would mine at another speed than the block itself
+  -- (red error).
   custom_hardness = false,
+
+  -- With custom_hardness = true: how fast a player mines. Runs every tick for each player mining a block and gives the
+  -- share of the block broken per tick (it breaks at 1: 0.25 takes 4 ticks, math.huge breaks it at once, 0 never).
+  -- It can use everything scripts can (but not wait). An error or a result that isn't a number of 0 or more is a red
+  -- error and that block doesn't break. Written out below: vanilla's own formula (Minecraft 26.3).
+  -- m.player, m.block, m.state: who mines what. m.hardness: the block's (or its world's, register_world{ blocks = }),
+  -- -1 never breaks. m.tool_speed: the held item's speed on the block (hand: 1). m.correct_tool_for_drops: true or
+  -- false. m.mining_efficiency, m.block_break_speed, m.submerged_mining_speed: the player's attributes. m.haste,
+  -- m.mining_fatigue: effect levels (0: none; haste also counts Conduit Power). m.eyes_in_water, m.on_ground: true or
+  -- false.
+  mining_speed = function(m)
+    if m.hardness == -1 then return 0 end
+    local speed = m.tool_speed
+    if speed > 1 then speed = speed + m.mining_efficiency end
+    if m.haste > 0 then speed = speed * (1 + m.haste * 0.2) end
+    if m.mining_fatigue > 0 then speed = speed * 0.3 ^ m.mining_fatigue end
+    speed = speed * m.block_break_speed
+    if m.eyes_in_water then speed = speed * m.submerged_mining_speed end
+    if not m.on_ground then speed = speed / 5 end
+    return speed / m.hardness / (m.correct_tool_for_drops and 30 or 100)
+  end,
 
   -- Sound mosaicing: /lullaby mosaic play <file> [filters] [-overwrite] rebuilds an audio file (.wav, .mp3, .ogg) in
   -- plugins/lullaby/mosaic out of Minecraft's own sounds and plays it to you. A file is worked out once and kept

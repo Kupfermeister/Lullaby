@@ -272,6 +272,23 @@ end
 -- Config (plugins/lullaby/config.lua) and the sandbox
 -- ---------------------------------------------------------------------------------------------------------------
 
+-- The config's mining_speed (nms/BreakSpeed.java, with custom_hardness on): the only mining formula; Java hands it
+-- vanilla's values and uses what it gives. This default is vanilla's formula written out by hand (Player.getDestroySpeed
+-- and BlockBehaviour.getDestroyProgress, Minecraft 26.3; jft's yes 2026-11-29), for a config.lua without the key.
+-- defaults/config.lua has the same text: change both together. A Minecraft update that changes mining needs it here.
+local function vanilla_mining_speed(m)
+	if m.hardness == -1 then return 0 end
+	local speed = m.tool_speed
+	if speed > 1 then speed = speed + m.mining_efficiency end
+	if m.haste > 0 then speed = speed * (1 + m.haste * 0.2) end
+	if m.mining_fatigue > 0 then speed = speed * 0.3 ^ m.mining_fatigue end
+	speed = speed * m.block_break_speed
+	if m.eyes_in_water then speed = speed * m.submerged_mining_speed end
+	if not m.on_ground then speed = speed / 5 end
+	return speed / m.hardness / (m.correct_tool_for_drops and 30 or 100)
+end
+local mining_formula = vanilla_mining_speed -- the one in use: the config's (I.setup)
+
 local DEFAULTS = {
 	unlock = { io = false, os = false, ffi = false, debug = false, modules = false, java = false, command_blocks = false },
 	long_wait_warning = true,
@@ -287,8 +304,13 @@ local DEFAULTS = {
 	lullablend_port = false,
 	lullablend_bind = "0.0.0.0",
 	custom_hardness = false, -- nms/BreakSpeed.java
+	mining_speed = vanilla_mining_speed, -- nms/BreakSpeed.java
 	show_silent_errors = false, -- debug/SilentErrors.java
 }
+
+-- config.lua's globals: empty while it loads (nothing in reach); once the sandbox is built, the config's functions
+-- (mining_speed) see what scripts see, through this same table (I.setup).
+local config_env = {}
 
 -- Reads config.lua (a Lua file that returns a table) with nothing in reach, fills in defaults for missing keys.
 local function read_config()
@@ -298,7 +320,7 @@ local function read_config()
 		local chunk, err = loadstring(source, "@config.lua")
 		local ok, result
 		if chunk then
-			setfenv(chunk, {})
+			setfenv(chunk, config_env)
 			ok, result = pcall(chunk)
 			if ok and type(result) ~= "table" then ok, result = false, "config.lua must return a table { ... }" end
 		else
@@ -569,4 +591,79 @@ function I.setup()
 	-- FORMAT: bad sound_mosaicing in the config
 	if problem then J.report("warning", "plugins/lullaby/config.lua", -1, "loading the config", problem) end
 	build_sandbox(I.config.unlock)
+	-- The config's functions now see what scripts see (lib, their own string/table/math copies), like a script file.
+	I.std_copies(config_env)
+	config_env._G = config_env
+	setmetatable(config_env, { __index = lib, __metatable = false })
+	local formula = I.config.mining_speed
+	if type(formula) ~= "function" then
+		-- FORMAT: bad mining_speed in the config
+		J.report("warning", "plugins/lullaby/config.lua", -1, "loading the config",
+			"mining_speed must be a function(m) giving the mining progress per tick (using vanilla's)")
+		formula = vanilla_mining_speed
+	end
+	mining_formula = formula
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- The config's mining_speed (nms/BreakSpeed.java), every tick for each player mining
+-- ---------------------------------------------------------------------------------------------------------------
+
+local CONFIG_FILE = "plugins/lullaby/config.lua"
+local MINING_HAS = "player, block, state, hardness, tool_speed, correct_tool_for_drops, mining_efficiency, haste, "
+	.. "mining_fatigue, block_break_speed, submerged_mining_speed, eyes_in_water, on_ground"
+-- m.helth is an error naming what m has, not nil (as on every Lullaby value)
+local MINING_META = {
+	__index = function(_, key) I.no_field("mining_speed's m", key, MINING_HAS, 2) end, -- FORMAT: kind in the message
+	__metatable = false,
+}
+
+-- The innermost config.lua line on the stack (the config's own function), else the one in Lua's message, else -1.
+local function config_line(message)
+	local level = 2
+	while true do
+		local info = debug_getinfo(level, "Sl")
+		if not info then break end
+		if info.source == "@config.lua" then return info.currentline end
+		level = level + 1
+	end
+	return tonumber(tostring(message):match("^config%.lua:(%d+): ")) or -1
+end
+
+local function mining_error(message)
+	-- FORMAT: an error in the config's mining_speed (via line "mining_speed")
+	J.report("error", CONFIG_FILE, config_line(message), "mining_speed", (tostring(message):gsub("^[^\n]-:%d+: ", "", 1)))
+	return message
+end
+
+-- Java (LuaRuntime.miningSpeed): one player mining one block. Gives the progress per tick, 0 or more (math.huge: at
+-- once); an error or an unusable result is reported (red, repeats collapsed) and gives 0: that block doesn't break.
+function I.mining_speed(uuid, world, x, y, z, state, hardness, tool_speed, correct, efficiency, haste, fatigue,
+		break_speed, submerged, in_water, on_ground)
+	local m = setmetatable({
+		player = I.player_by_uuid(uuid),
+		block = I.block_at(world, x, y, z),
+		state = I.block_state_by_id(state),
+		hardness = hardness,
+		tool_speed = tool_speed,
+		correct_tool_for_drops = correct,
+		mining_efficiency = efficiency,
+		haste = haste,
+		mining_fatigue = fatigue,
+		block_break_speed = break_speed,
+		submerged_mining_speed = submerged,
+		eyes_in_water = in_water,
+		on_ground = on_ground,
+	}, MINING_META)
+	local ok, result = xpcall(mining_formula, mining_error, m)
+	if not ok then return 0 end
+	-- NaN (0 / 0: no speed on a block of hardness 0) never reaches 1, as in vanilla: no progress, no error
+	if result ~= result then return 0 end
+	if type(result) ~= "number" or result < 0 then
+		-- FORMAT: the config's mining_speed gave something else than a number of 0 or more
+		J.report("error", CONFIG_FILE, debug_getinfo(mining_formula, "S").linedefined, "mining_speed",
+			"mining_speed must give a number of 0 or more, got " .. I.to_text(result))
+		return 0
+	end
+	return result
 end

@@ -22,17 +22,21 @@ The goal: at least everything Skript or Denizen can do, and much faster.
   (it says so in the console). The version is `minecraftVersion` in [gradle.properties](gradle.properties).
 - **Java 25.**
 
-**Unique features?**
-- precise sounds, aka you can play only music/game/creative/aria_math
-- blenderbridge, an additional blender plugin that can hook into your server with lullaby and display meshes in real time
-  (good building tool)
-- sound mosaicing algorithm, put an mp3 into the according folder and play that mp3 using a mosaic with minecraft sounds (discontinued for now, might return to it later, but it works flawed)
-- register bregardier commands (the ones where the args have different colors like in vanilla)
-- (wip: register custom blocks / overwrite existing with clientside appearances)
-- (wip: register custom items / overwrite existing with clientside appearances)
-- (wip: custom particle engine suing text displays and atlas sprites)
-- (wip: mannequin npcs with human movement)
-- (wip: absolute light control, change block light and sky light level per block)
+**What makes it different?**
+
+- Precise sounds: play one exact sound file instead of a random pick, for example only
+  `music/game/creative/aria_math`.
+- Blender bridge: an extra Blender add-on (LullaBlend) connects to your server through Lullaby and shows your meshes
+  in the world in real time. A building tool.
+- Brigadier commands: register commands like vanilla's, with colored arguments and tab completion.
+- Sound mosaicing: put an `.mp3` into `plugins/lullaby/mosaic/` and play it, rebuilt out of Minecraft's own sounds.
+  Paused for now: it works, but not well. It may come back later.
+- Work in progress:
+  - custom blocks, or existing ones changed, with their own look for the players
+  - custom items, or existing ones changed, with their own look for the players
+  - a particle engine made of text displays and atlas sprites
+  - mannequins with human-like movement
+  - full light control: set the block light and sky light level of every block
 
 ## Docs
 

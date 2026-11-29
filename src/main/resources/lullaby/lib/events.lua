@@ -559,7 +559,12 @@ kind: event
 group: Events
 words: load reload start startup boot server started ready loaded scripts init setup
 syntax: after{ "load", function(event) ... end }
-lead: Lullaby's own event: runs once the server has finished starting (every world loaded, on the server's first tick, as the console says "Done") and again after every /lullaby reload. The place for setup that needs the running server: creating or loading worlds, spawning things. event is read only: event.cause ("start" or "reload"), event.scripts (files loaded), event.errors, event.ms (how long loading took) and event.player (who reloaded; nil at start and from the console).
+lead: Lullaby's own event: runs once the server has finished starting (every world loaded, on the server's first tick, as the console says "Done") and again after every /lullaby reload. The place for setup that needs the running server: creating or loading worlds, spawning things. event is read only.
+field: cause | text | "start" or "reload".
+field: scripts | number | How many script files loaded.
+field: errors | number | How many errors loading gave.
+field: ms | number | How long loading took, in milliseconds.
+field: player | player · nil | Who reloaded; nil at start and from the console.
 example:
   after{ "load", function(event)
     if event.cause == "start" then print("server is up, " .. event.scripts .. " scripts") end

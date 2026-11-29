@@ -134,7 +134,7 @@ Other files:
   settings to change) and the motor's path types with vanilla's default cost. GENERATED at build by
   [GoalList.java](tools/goals/GoalList.java) (Gradle task `goals`), which only calls Goals.java's `writeList`: the
   plugin's own catalog owns the rules, so list and plugin can't disagree. Docs.java makes the pages vanilla_goals
-  and path_types from it. In the repo because the docs site reads it. Never edited by hand.
+  (an overview), one page per goal and path_types from it. In the repo because the docs site reads it. Never edited by hand.
 - [types.lua](tools/docs/design/types.lua): the agreed list of every value type, a design page, not loaded.
 - [tools/vscode/](tools/vscode/extension.js): the VS Code extension (not part of the plugin): a docs link on every
   word that has a page (Lua's words go to "Lua basics"), colored `styled( )` tags in strings, color swatches for hex

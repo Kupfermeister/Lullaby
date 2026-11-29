@@ -57,6 +57,7 @@ import java.util.stream.Stream;
  *   Object pages (group Objects, see objects()) have "props": [[name, type, text, changing page id, assignment, from]]
  *   and maybe "madeBy" (ids, space-separated); a generated one has "object-of" (its reading page's id), and that
  *   reading page has "object" (the object page's id).
+ *   A page that stands for a list of others has "pages" (ids, space-separated) and "pagesTitle" (vanilla_goals).
  *   Generated event pages also have "sub" (their sub group), "dot" (untested | changeable | readonly | unusable) and
  *   "paper" (the address of Paper's own page for the event); their status is "generated".
  *   Recently new or changed pages have "fresh" (1 | 2 | 3: 1 is the newest change), "freshAs" (new | changed) and
@@ -359,6 +360,10 @@ public final class Docs {
             for (var kv : f.entrySet()) kv.setValue(kv.getValue().stripTrailing());
             String id = m.group(2) != null ? m.group(2) : f.get("id");
             if (id == null) throw new IllegalStateException(src + ": a doc block without id: and without function lib.NAME");
+            // Two blocks with one id: the later one would replace the first page without a word (Lua's load( ) once
+            // hid the load event this way).
+            if (entries.containsKey(id)) throw new IllegalStateException(src + ": id " + id + " is already the page at "
+                    + entries.get(id).f().get("src") + " (every page needs its own id)");
             f.put("id", id);
             f.putIfAbsent("name", id);
             f.putIfAbsent("kind", "doing");
@@ -588,8 +593,8 @@ public final class Docs {
     }
 
     /**
-     * Adds the pages vanilla_goals (one row per goal: what it can be added to, the ways to add it, what can be changed)
-     * and path_types (one row per path type with vanilla's default cost), from goals.txt (GoalList.java). Both carry
+     * Adds the page vanilla_goals, one page per goal (id "goal:NAME", sub group Goals: what it can be added to, the
+     * ways to add it, what can be changed), and path_types (one row per path type with vanilla's default cost), from goals.txt (GoalList.java). Both carry
      * "list" so VS Code's definitions leave them out (they are no functions).
      */
     private static void goals(Map<String, Entry> entries) throws IOException {
@@ -615,22 +620,42 @@ public final class Docs {
         }
         Entry g = listPage("vanilla_goals", "vanilla goals",
                 "brain = { goals = { [\"minecraft:panic_goal\"] = { priority = 1, speed_modifier = 1.25 } } }",
-                "Every vanilla goal, read from the server's own classes. In a register_entity{ } brain, goals and "
-                        + "target_goals are one map: a key the base mob already has is changed (its settings below under "
-                        + "Change), false removes it, and a key it doesn't have is added (with exactly one of the ways "
-                        + "under Add, and priority: a lower number wins). On: the bodies a goal can be added to (the "
-                        + "brain's base must be one of them or below it: pig is an animal, a pathfinder_mob and a mob).",
+                "Every vanilla goal, read from the server's own classes; each has its own page. In a register_entity{ } "
+                        + "brain, goals and target_goals are one map: a key the base mob already has is changed (the "
+                        + "settings under Can change), false removes it, and a key it doesn't have is added (with exactly "
+                        + "one of the ways under Add it with; priority: a lower number wins). A goal can be added only to "
+                        + "the mobs its page names or below them: pig is an animal, a pathfinder_mob and a mob.",
                 "Which goals each mob has from the start isn't listed here: vanilla makes them only for a real mob. "
                         + "A wrong key's error lists the keys the brain has. Change lists every field of the goal a "
                         + "script can write, also the ones vanilla changes itself while the goal runs (timers, targets).",
                 "goal ai brain pathfinding vanilla mob");
-        for (String[] r : goals.values()) {
-            String text = "On: " + (r[1].equals("-") ? "nothing (it needs values only Java has, so it can't be added; a mob that has it can change it)"
-                    : r[1].replace(",", ", ")) + ". Add: " + (r[2].isEmpty() ? "can't be added" : r[2].replace(" | ", " or "))
-                    + ". Change: " + r[3] + ".";
-            g.args().add(new String[]{r[0], "table · false", text});
-        }
+        // One page per goal (jft 2026-11-29: the single page was 38 screens long), in the sub group Goals; the
+        // overview lists them all.
         entries.put(g.id(), g);
+        StringJoiner all = new StringJoiner(" ");
+        for (String[] r : goals.values()) {
+            String name = r[0].replaceFirst("^minecraft:", ""), id = "goal:" + name;
+            Entry e = listPage(id, name, "brain = { goals = { [\"" + r[0] + "\"] = { priority = 1 } } }",
+                    r[1].equals("-") ? "Can't be added: it needs values only Java has. A mob that has it can change it."
+                            : "Can be added to: " + r[1].replace(",", ", ") + " (and every mob below it).",
+                    null, "goal ai brain vanilla");
+            e.f().put("sub", "Goals");
+            StringBuilder text = new StringBuilder();
+            if (!r[2].isEmpty()) {
+                // each way: "(a (number), b (whole number))" from goalSettings, or "(nothing)"
+                text.append("## Add it with\n");
+                for (String way : r[2].split(" \\| ")) {
+                    String s = way.substring(1, way.length() - 1);
+                    text.append("- ").append(s.equals("nothing") ? "priority alone" : "priority, " + s).append('\n');
+                }
+            }
+            text.append("## Can change\n").append(r[3]);
+            e.f().put("text", text.toString());
+            entries.put(id, e);
+            all.add(id);
+        }
+        g.f().put("pages", all.toString());
+        g.f().put("pagesTitle", "Goals");
         Entry p = listPage("path_types", "path types",
                 "motor = { pathfinding_malus = { water = -1, fence = 0 } }",
                 "Every vanilla path type, the keys of register_entity{ motor = { pathfinding_malus = } }: how much a "

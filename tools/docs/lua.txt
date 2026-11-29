@@ -426,7 +426,7 @@ lead: The Lua version as text: "Lua 5.1" (LuaJIT runs Lua 5.1 with some 5.2 addi
 status: unconfirmed
 ]]
 --[[doc
-id: load
+id: lua_load
 name: load( ) and loadstring( )
 kind: lua
 group: Lua

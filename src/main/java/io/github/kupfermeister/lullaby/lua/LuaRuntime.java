@@ -263,6 +263,20 @@ public final class LuaRuntime {
         }
     }
 
+    /** A placed entity of register_world{ entities = } is made now (worlds.lua I.placed_spawn): the world, its name. */
+    public void placedSpawn(String world, String name) {
+        int top = lua.getTop();
+        try {
+            pushInternal("placed_spawn");
+            LuaText.push(lua, world);
+            LuaText.push(lua, name);
+            // FORMAT: via line of a placed entity being made
+            enterLua("register_world{} entities." + name, 2, 0);
+        } finally {
+            lua.setTop(top);
+        }
+    }
+
     /** A world unloaded: its w.data and c.data tables are locked (data.lua I.world_gone). */
     public void worldGone(String world) {
         int top = lua.getTop();

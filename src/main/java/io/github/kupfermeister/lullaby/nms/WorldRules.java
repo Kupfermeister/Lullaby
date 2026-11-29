@@ -62,8 +62,9 @@ import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.plugin.Plugin;
 
 /**
- * register_world{ }: worlds the scripts declare, with their generator, dimension, gamerules, game mode, inventory group
- * and forced spawn (the script side is worlds.lua; marks, blocks and the entering/leaving functions stay in Lua).
+ * register_world{ }: worlds the scripts declare, with their generator, dimension, gamerules, game mode, inventory group,
+ * forced spawn and the spots of their placed entities (PlacedEntities; the script side is worlds.lua; marks, blocks,
+ * the entities' blueprints and the entering/leaving/spawned functions stay in Lua).
  * Copies made by copy_world{ } name their template in {@code lullaby_template.txt} in their folder and follow the
  * template's registration. One WorldRules per plugin run (Engine), so its listeners outlast reloads; each load gives
  * it the new registrations whole ({@link #declare}).
@@ -88,7 +89,7 @@ public final class WorldRules {
 
     /** One registration. {@code spawn}: x, y, z, yaw, pitch, or null (forced_spawn = false). */
     record Rule(String id, GameType gameMode, String group, double[] spawn, Map<GameRule<?>, Object> gamerules,
-                boolean hasEntering, boolean hasLeaving) {
+                boolean hasEntering, boolean hasLeaving, List<PlacedEntities.Spot> entities) {
     }
 
     private static final String TEMPLATE_FILE = "lullaby_template.txt";
@@ -102,8 +103,16 @@ public final class WorldRules {
     /** The plugin's one WorldRules (Engine makes it), for teleport{ world = } in Entities. */
     static WorldRules instance;
 
-    public WorldRules() {
+    private final PlacedEntities placed;
+
+    public WorldRules(Plugin plugin) {
         instance = this;
+        placed = new PlacedEntities(this, plugin);
+    }
+
+    /** register_world{ entities = { } }: the placed entities of every registered world. */
+    public PlacedEntities placed() {
+        return placed;
     }
 
     private Map<String, Rule> rules = Map.of();
@@ -183,6 +192,7 @@ public final class WorldRules {
         }
         rules = Map.copyOf(next);
         for (ServerLevel level : server().getAllLevels()) applyGamerules(level);
+        placed.restart(next.values().stream().anyMatch(r -> !r.entities.isEmpty()));
         return String.join("\n", problems);
     }
 
@@ -197,6 +207,7 @@ public final class WorldRules {
         boolean load = a.bool("load", true);
         boolean entering = a.bool("has_entering", false), leaving = a.bool("has_leaving", false);
         Generation gen = generation(a, warn);
+        List<PlacedEntities.Spot> entities = PlacedEntities.spots(a);
         a.done();
 
         worlds.refuseBusy(what, id);
@@ -223,7 +234,7 @@ public final class WorldRules {
             if (world == null) throw new IllegalStateException(what + ": Paper didn't load \"" + Worlds.shortId(id) + "\"");
             if (!exists && gen.isVoid) world.setSpawnLocation(0, 64, 0); // vanilla would pick the bottom of the void
         }
-        return new Rule(id, mode, group, spawn, gamerules, entering, leaving);
+        return new Rule(id, mode, group, spawn, gamerules, entering, leaving, entities);
     }
 
     /** forced_spawn: false (or missing), or { x, y, z, yaw, pitch } (Lua made it from a vec3 or location). */

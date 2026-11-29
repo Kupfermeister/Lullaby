@@ -133,7 +133,8 @@ public final class Nms {
         return id == null ? null : id.toString();
     }
 
-    private static ServerLevel level(String text) {
+    /** A loaded world by its name or id; null if none. */
+    static ServerLevel level(String text) {
         Identifier id = identifier(text);
         return id == null ? null : server().getLevel(ResourceKey.create(Registries.DIMENSION, id));
     }

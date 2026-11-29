@@ -134,7 +134,7 @@ public final class Engine {
         this.entityData = new EntityData(dataReporter, this::listenForEntities, this::listenForPlayers);
         listenForSaves();
         this.worlds = new Worlds(dataFolder.resolve("temp"));
-        this.worldRules = new WorldRules();
+        this.worldRules = new WorldRules(plugin);
         worlds.rules(worldRules);
         worldRules.listen(plugin, this::worldEvent);
         ClientEntities.plugin(plugin); // its persist listeners
@@ -652,6 +652,17 @@ public final class Engine {
     private static final Profiler.Entry TICK_WORLDS = Profiler.entry("tick: world file jobs coming back", Profiler.Where.MAIN);
     private static final Profiler.Entry TICK_CLIENT = Profiler.entry("tick: clientside entity lifetimes", Profiler.Where.MAIN);
     private static final Profiler.Entry TICK_ERRORS = Profiler.entry("tick: error summaries", Profiler.Where.MAIN);
+    private static final Profiler.Entry TICK_PLACED = Profiler.entry("tick: placed entities of register_world{ }", Profiler.Where.MAIN);
+
+    /** A placed entity of register_world{ entities = } is made: Lua summons it and runs its spawned function. */
+    private void placedSpawn(String world, String name) {
+        if (runtime == null) return;
+        try {
+            runtime.placedSpawn(world, name);
+        } catch (RuntimeException e) {
+            internalError("register_world{} entities", e);
+        }
+    }
 
     void tick() {
         Profiler.tick();
@@ -668,6 +679,12 @@ public final class Engine {
             Profiler.stopMain(TICK_CLIENT, t);
         }
         if (runtime != null) {
+            t = Profiler.startMain();
+            try {
+                worldRules.placed().tick(this::placedSpawn); // before the tasks, so a spawned function starts this tick
+            } finally {
+                Profiler.stopMain(TICK_PLACED, t);
+            }
             try {
                 runtime.tick(); // timed in LuaRuntime (row "the waiting tasks (a tick)")
             } catch (RuntimeException e) {

@@ -125,9 +125,10 @@ end
 local debug_getinfo = debug.getinfo -- private copy: the sandbox removes debug from scripts' reach
 local meta_of = I.debug_getmetatable
 local REGISTER_TAKES = I.takes(1, "generator", "dimension", "biome", "layers", "seed", "structures", "load",
-	"game_mode", "inventory", "gamerules", "forced_spawn", "marks", "blocks", "entering", "leaving", "mining_speed")
+	"game_mode", "inventory", "gamerules", "forced_spawn", "marks", "blocks", "entering", "leaving", "mining_speed",
+	"entities")
 local declared = {}   -- this load: what Java gets, one table per register_world{ }
-local own = {}        -- this load: full id -> { marks = , entering = , leaving = , mining_speed = }
+local own = {}        -- this load: full id -> { marks = , entering = , leaving = , mining_speed = , entities = }
 local registered = {} -- after loading: the same (the load's own table, swapped in whole)
 
 -- A plain table copied deep; values (vec3, item_stack, ...) and functions stay as they are.
@@ -140,8 +141,10 @@ local function deep_copy(t)
 	return out
 end
 
--- forced_spawn: false/nil -> false; a vec3, a location or { pos = vec3, rot = yaw_pitch } -> { x, y, z, yaw, pitch }.
-local function spawn_of(v)
+-- forced_spawn (and an entities entry's location; field: its name in errors): false/nil -> false; a vec3, a location
+-- or { pos = vec3, rot = yaw_pitch } -> { x, y, z, yaw, pitch }.
+local function spawn_of(v, field)
+	field = field or "forced_spawn"
 	if v == nil or v == false then return false end
 	local kind = I.type_name(v)
 	if kind == "vec3" then return { v[1], v[2], v[3], 0, 0 } end
@@ -153,12 +156,12 @@ local function spawn_of(v)
 		local rot = v.rot
 		-- FORMAT: forced_spawn rot of the wrong kind
 		if rot ~= nil and I.type_name(rot) ~= "yaw_pitch" then
-			error("register_world{}: forced_spawn.rot must be a yaw_pitch, got " .. I.type_name(rot), 3)
+			error("register_world{}: " .. field .. ".rot must be a yaw_pitch, got " .. I.type_name(rot), 3)
 		end
 		return { v.pos[1], v.pos[2], v.pos[3], rot and rot[1] or 0, rot and rot[2] or 0 }
 	end
 	-- FORMAT: forced_spawn of the wrong kind
-	error("register_world{}: forced_spawn must be false, a vec3, a location or { pos = vec3, rot = yaw_pitch }, got "
+	error("register_world{}: " .. field .. " must be false, a vec3, a location or { pos = vec3, rot = yaw_pitch }, got "
 		.. I.type_name(v), 3)
 end
 
@@ -166,8 +169,8 @@ end
 name: register_world{ }
 kind: doing
 group: Worlds
-words: world settings rules arena lobby minigame gamerule game mode gamemode adventure creative inventory group kit separate spawn forced dimension datapack generator template instance marks points entering leaving join enter
-syntax: register_world{ text | world, generator = text, dimension = text, seed = number | text, load = boolean, game_mode = text, inventory = text, gamerules = { ... }, forced_spawn = false | vec3 | location, marks = { ... }, blocks = { ... }, entering = function, leaving = function, mining_speed = function, ... }
+words: world settings rules arena lobby minigame gamerule game mode gamemode adventure creative inventory group kit separate spawn forced dimension datapack generator template instance marks points entering leaving join enter entities placed npc hologram always respawn fixed spawn
+syntax: register_world{ text | world, generator = text, dimension = text, seed = number | text, load = boolean, game_mode = text, inventory = text, gamerules = { ... }, forced_spawn = false | vec3 | location, marks = { ... }, blocks = { ... }, entities = { ... }, entering = function, leaving = function, mining_speed = function, ... }
 lead: Declares a world and how it works: it is made if it doesn't exist, loaded (unless load = false) and gets its settings at every load of the scripts. Players get the world's game mode and the inventory of its group whenever they get into it. The world goes first, without a field name; every other field is optional.
 arg: 1 | text · world | The world's name ("arena", "minecraft:overworld"). The main world works too, for everything except the generator fields.
 arg: generator? | text | "void", "flat", "normal", "large_biomes", "amplified" or "dimension" (the generator of the dimension below, for example a datapack's own terrain). Used for new terrain: chunks made before stay as they are. Default for a new world: "normal"; an existing world keeps its own unless you give one.
@@ -183,11 +186,12 @@ arg: gamerules? | table | Gamerules by the game's own names, { keep_inventory = 
 arg: forced_spawn? | false · vec3 · location · table | Where players arrive when they join, respawn without a bed, come through a portal or are sent with teleport{ world = } (an exact teleport{ location = } still goes where it says). A vec3, a location (its world is not used) or { pos = vec3, rot = yaw_pitch }. false (the default): they come back to where they last were in this world, else the world's spawn.
 arg: marks? | table | Your own fixed values for this world: places, numbers, anything ({ red_base = vec3(40, 64, 0), rounds = 3 }). Read with world.marks.red_base.
 arg: blocks? | table | register_block{ } over the blocks of this world only, keys as register_block{ } takes them ("stone", "#logs", "*"): { ["*"] = { hardness = -1 } } (a lobby where nothing breaks), { stone = { appearance = "red_wool" } }. Takes appearance, particles, break_sound, hit_sound, entity and hardness (needs custom_hardness = true in the config); a field you don't give stays as register_block{ } (or vanilla) has it. Other fields (sound, friction, loot, tags, carrier, ...) are one value for the whole server, kept in the game's block itself, so they can only be set with register_block{ }. With custom_hardness off, an appearance that mines differently is an error, as in register_block{ }.
+arg: entities? | table | Entities that belong to this world, by a name you pick: { spawn_pig = { blueprint = b, location = vec3(0.5, 64, 0.5), spawned = function(event) ... end } }. Each takes blueprint = b or type = "pig", a location (a vec3, a location whose world is not used, or { pos = vec3, rot = yaw_pitch }), any field of blueprint{ }, and spawned (optional). Each one is made once at every start, /lullaby reload and load of the world, as soon as its chunk is loaded (it never loads the chunk), with summon{ }, and then spawned runs as its own task with event.entity, event.world and event.name. From then on it is a normal entity: it is saved, stays when its chunk unloads, can walk away, be changed and die (a dead one stays dead until the next start, reload or world load). At the next one, the old one is removed wherever it is (one in a chunk that isn't loaded: when that chunk loads) and a new one is made at its location. For holograms and NPCs, change them with clientside_modify_entity{ } in spawned.
 arg: entering? | function | Runs as its own task when a player gets into the world, with event.player, event.world, event.from (the world they came from, nil at join) and event.cause ("teleport", "portal", "respawn", "join", "first_join"). It runs after the inventory swap and the game mode.
 arg: leaving? | function | Runs when a player goes into another world, with event.player, event.world (the one being left), event.to and event.cause. It runs before the inventory swap.
 arg: mining_speed? | function | How fast players mine in this world (needs custom_hardness = true in the config). Runs every tick for each player mining a block, with m.player, m.block, m.state, m.hardness, m.tool_speed, m.correct_tool_for_drops, m.mining_efficiency, m.haste, m.mining_fatigue, m.block_break_speed, m.submerged_mining_speed, m.eyes_in_water and m.on_ground, and gives the share of the block broken per tick (it breaks at 1; 0 never, math.huge at once). Default: vanilla's formula, written out on the guide page Mining speed to copy and change. It can't wait; an error or a result that isn't a number of 0 or more is a red error and that block doesn't break.
 returns: nothing
-note: Only while scripts load (at the top of a file), like register_block{ }. Copies made by copy_world{ } follow the registration of the world they were copied from (gamerules, game mode, group, forced spawn, marks, blocks, entering, leaving and mining_speed), so one register_world{ } covers arena_1 to arena_50. Unregistered worlds are in group "default" and keep vanilla's game mode, so register the main world too if players come back from an adventure-mode arena. A generator, dimension or seed change on a world that is loaded right now takes effect the next time it loads (the main world's comes from server.properties). Removing a register_world{ } keeps the world and its files; it just has no rules any more.
+note: Only while scripts load (at the top of a file), like register_block{ }. Copies made by copy_world{ } follow the registration of the world they were copied from (gamerules, game mode, group, forced spawn, marks, blocks, entities (each copy gets its own), entering, leaving and mining_speed), so one register_world{ } covers arena_1 to arena_50. Unregistered worlds are in group "default" and keep vanilla's game mode, so register the main world too if players come back from an adventure-mode arena. A generator, dimension or seed change on a world that is loaded right now takes effect the next time it loads (the main world's comes from server.properties). Removing a register_world{ } keeps the world and its files; it just has no rules any more.
 example:
   register_world{
     "arena",
@@ -216,11 +220,24 @@ example:
   register_world{
     "overworld",
     game_mode = "survival",
+    entities = {
+      spawn_pig = {
+        type = "pig",
+        location = vec3(0.5, 64, 3.5),
+        custom_name = "Wilbur",
+        spawned = function(event)
+          modify_entity{
+            entity = event.entity,
+            glowing = true,
+          }
+        end,
+      },
+    },
   }
 expert: Thread | main thread, like every script
 expert: Cost | at load: each world to make or load stands the server still for 0.05–1 s, a normal-terrain world several seconds; a swap of inventory groups 0.1–1 ms per player (guess, not measured)
-expert: Under the hood | nms/WorldRules.java writes vanilla's world_gen_settings.dat (the dimension's type and generator) and loads through Paper's WorldCreator; groups are swapped in nms/PlayerGroups.java inside the player's own vanilla file, so every group saves in the same write (no new way to dupe items)
-expert: Can fail | at load: an unknown field (the error lists the ones it takes), a bad name, the same world twice, an unknown generator, dimension, biome, block, gamerule or game mode, a gamerule value of the wrong kind, generator fields on the main world, mining_speed with custom_hardness off, the world is being copied right now, used after loading
+expert: Under the hood | nms/WorldRules.java writes vanilla's world_gen_settings.dat (the dimension's type and generator) and loads through Paper's WorldCreator; groups are swapped in nms/PlayerGroups.java inside the player's own vanilla file, so every group saves in the same write (no new way to dupe items); entities: nms/PlacedEntities.java marks each one with its world's current cycle (a random token, in the entity's plugin data as lullaby:placed) and removes any with an old token when it is seen (the scan at start and reload, Paper's EntitiesLoadEvent); its listeners exist only while some register_world{ } has entities
+expert: Can fail | at load: an unknown field (the error lists the ones it takes), a bad name, the same world twice, an unknown generator, dimension, biome, block, gamerule or game mode, a gamerule value of the wrong kind, an entities entry blueprint{ } refuses or without a location, generator fields on the main world, mining_speed with custom_hardness off, the world is being copied right now, used after loading
 expert: Reload | settings and functions change at once; generator changes on loaded worlds wait for their next load
 expert: Time limit | not checked: it does no work in the game while loading
 status: unconfirmed
@@ -264,14 +281,65 @@ function lib.register_world(a)
 			I.block_decl(block, fields, file, line, id)
 		end
 	end
+	local placed, spots = {}, {}
+	if a.entities ~= nil then
+		-- FORMAT: entities that isn't a plain table
+		if type(a.entities) ~= "table" or meta_of(a.entities) ~= nil then
+			error("register_world{}: entities must be a table { name = { blueprint = b, location = vec3 }, ... }, got "
+				.. I.type_name(a.entities), 2)
+		end
+		local names = {}
+		for name in next, a.entities do
+			-- FORMAT: an entities key that isn't a name
+			if type(name) ~= "string" then
+				error("register_world{}: entities takes names as keys ({ spawn_pig = { ... } }), got " .. I.type_name(name), 2)
+			end
+			names[#names + 1] = name
+		end
+		table.sort(names) -- the order they are made in
+		for i = 1, #names do
+			local name = names[i]
+			local p, where = a.entities[name], "entities." .. name
+			-- FORMAT: an entities entry that isn't a plain table
+			if type(p) ~= "table" or meta_of(p) ~= nil then
+				error("register_world{}: " .. where .. " must be a table { blueprint = b, location = vec3 }, got "
+					.. I.type_name(p), 2)
+			end
+			-- FORMAT: an entities entry with both or neither of blueprint and type
+			if (p.blueprint == nil) == (p.type == nil) then
+				error("register_world{}: " .. where .. ": give blueprint = b or type = \"pig\" (one of them)", 2)
+			end
+			-- FORMAT: an entities entry without a location
+			if p.location == nil then error("register_world{}: " .. where .. ".location is missing (a vec3 or a location)", 2) end
+			-- FORMAT: an entities entry's spawned that isn't a function
+			if p.spawned ~= nil and type(p.spawned) ~= "function" then
+				error("register_world{}: " .. where .. ".spawned must be a function, got " .. I.type_name(p.spawned), 2)
+			end
+			local at = spawn_of(p.location, where .. ".location")
+			local fields = {}
+			for k, v in next, p do
+				if k ~= "blueprint" and k ~= "location" and k ~= "spawned" then fields[k] = v end
+			end
+			fields.from = p.blueprint
+			-- blueprint{ } checks the blueprint, the type and every other field now, so a mistake shows at this line
+			local ok, bp = pcall(lib.blueprint, fields)
+			if not ok then
+				-- FORMAT: an entities entry that blueprint{ } refused (its message without file and line)
+				error("register_world{}: " .. where .. ": " .. (tostring(bp):gsub("^[^\n:]+:%d+: ", "")), 2)
+			end
+			placed[name] = { blueprint = bp, at = at, spawned = p.spawned }
+			spots[#spots + 1] = { name, at[1], at[2], at[3] }
+		end
+	end
 	declared[#declared + 1] = {
 		id = id, generator = a.generator, dimension = a.dimension, biome = a.biome, layers = a.layers, seed = a.seed,
 		structures = a.structures, load = a.load, game_mode = a.game_mode, inventory = a.inventory,
 		gamerules = a.gamerules, forced_spawn = spawn_of(a.forced_spawn),
-		has_entering = a.entering ~= nil, has_leaving = a.leaving ~= nil, file = file, line = line,
+		has_entering = a.entering ~= nil, has_leaving = a.leaving ~= nil, entities = spots[1] and spots or nil,
+		file = file, line = line,
 	}
 	own[id] = { marks = a.marks and deep_copy(a.marks) or {}, entering = a.entering, leaving = a.leaving,
-		mining_speed = a.mining_speed }
+		mining_speed = a.mining_speed, entities = placed }
 end
 
 -- After all scripts loaded (before register_block{ }s apply): Java applies every registration at once.
@@ -310,6 +378,27 @@ function I.world_event(kind, uuid, world, other, cause)
 	else event.to = other and I.world_by_id(other) or nil end
 	-- FORMAT: via line of a register_world{} entering or leaving function
 	I.start_task(f, { event, n = 1 }, "register_world{} " .. kind .. " " .. world)
+end
+
+-- Java (nms/PlacedEntities.java): a placed entity of register_world{ entities = } is made now, once per cycle of its
+-- world (the scripts load, the world loads). A normal summon{ }; Java marks it right after with the cycle, so a copy
+-- left from an earlier cycle is removed when it is seen. Then its spawned function runs as a task.
+function I.placed_spawn(world, name)
+	local r = registration(world)
+	local p = r and r.entities[name]
+	if not p then return end
+	local w, at = I.world_by_id(world), p.at
+	local e = lib.summon{
+		blueprint = p.blueprint,
+		location = lib.location(w, lib.vec3(at[1], at[2], at[3]), I.new_yaw_pitch(at[4], at[5])),
+	}
+	if e == nil then return end -- refused (peaceful, a cancelled spawn event): not tried again until the next cycle
+	J.placed_mark(slot_of[e], world, name)
+	if p.spawned then
+		-- FORMAT: via line of a placed entity's spawned function
+		I.start_task(p.spawned, { { entity = e, world = w, name = name }, n = 1 },
+			"register_world{} entities." .. name .. " spawned")
+	end
 end
 
 -- ---------------------------------------------------------------------------------------------------------------

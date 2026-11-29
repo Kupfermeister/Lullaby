@@ -68,6 +68,11 @@ final class WorldFunctions {
             push(L, rules.ruleWorld(string(L, 1)));
             return 1;
         });
+        // A placed entity was just summoned: entity slot, world id, its name in entities (nms/PlacedEntities.java).
+        add(lua, "placed_mark", L -> {
+            rules.placed().mark(slots.get(slot(L, 1)), string(L, 2), string(L, 3));
+            return 0;
+        });
     }
 
     /** A move_to location from stack positions index (world slot, 0: none) to index + 5; null when none was given. */

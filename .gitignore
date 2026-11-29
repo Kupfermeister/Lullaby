@@ -11,3 +11,4 @@ out/
 # Local working notes and scripts, not part of the plugin
 CLAUDE.md
 start-server.bat
+..start-server.bat

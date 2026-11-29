@@ -67,7 +67,7 @@ public final class Entities {
         CUSTOM_NAME, CUSTOM_NAME_VISIBLE, VEHICLE, GLOWING, SILENT, GRAVITY, INVULNERABLE, PERSISTENT, VISIBLE, COLLIDABLE,
         FIRE_TIME, FREEZE_TIME, FALL_DISTANCE, NO_DAMAGE_TIME, AIR, AI, AWARE, TARGET, CAN_PICKUP_ITEMS, ANGRY, LEFT_HANDED,
         FOOD, SATURATION, EXHAUSTION, XP, XP_LEVEL, DISPLAY_DATA,
-        EYE_POS, EYE_HEIGHT, HEIGHT, WIDTH, AGE, CHUNK, PASSENGERS, SCOREBOARD_TAGS, TEAM, BABY, SNEAKING, SPRINTING,
+        EYE_POS, EYE_HEIGHT, HEIGHT, WIDTH, BODY_ROTATION, AGE, CHUNK, PASSENGERS, SCOREBOARD_TAGS, TEAM, BABY, SNEAKING, SPRINTING,
         SWIMMING, GLIDING, SLEEPING, BLOCKING, IN_WATER, IN_LAVA, IN_RAIN, EQUIPMENT, EFFECTS, ATTRIBUTES, KILLER,
         LAST_DAMAGE, LEASH_HOLDER,
         GAMEMODE, FLYING, CAN_FLY, FLY_SPEED, OP, PING, LOCALE, CLIENT_BRAND, VIEW_DISTANCE, CURSOR_ITEM, HELD_SLOT,
@@ -526,6 +526,7 @@ public final class Entities {
             case EYE_HEIGHT -> (double) e.getEyeHeight();
             case HEIGHT -> (double) e.getBbHeight();
             case WIDTH -> (double) e.getBbWidth();
+            case BODY_ROTATION -> e instanceof LivingEntity living ? (Object) (double) living.yBodyRot : null;
             case AGE -> e.tickCount;
             case CHUNK -> e.level().getWorld().getChunkAt(e.chunkPosition().x(), e.chunkPosition().z()); // loaded: it holds e
             case PASSENGERS -> new Wire.Tree(new ArrayList<Object>(e.getPassengers()));

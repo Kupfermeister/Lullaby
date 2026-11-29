@@ -18,7 +18,6 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
@@ -56,8 +55,9 @@ import org.bukkit.plugin.Plugin;
  * at plugin load, before any world loads). A Body whose kind has a brain keeps a hidden mob of the brain's base (the
  * shadow: made by vanilla, never added to a world, so nothing else sees, saves or ticks it), and in its own AI step
  * (LivingEntity.serverAiStep, empty for mannequins) copies its state into the shadow, runs the shadow's vanilla AI step
- * (Mob.serverAiStep: sensing, goals, navigation, move, look and jump controls) and copies the inputs back (forward,
- * strafe, jump, speed, facing, head, pitch). Vanilla's own jump and travel then move the mannequin. Without a kind it
+ * (its despawn check, then Mob.serverAiStep: sensing, goals, navigation, move, look and jump controls) and copies the
+ * inputs back (forward, strafe, jump, speed, walking direction, head, pitch). Vanilla's own jump and travel then move the mannequin; after
+ * them the shadow turns its body (Mob.tickHeadTurn) and that body becomes the mannequin's facing. Without a kind it
  * is a plain mannequin (one number compared per tick).</li>
  * </ul>
  *
@@ -443,6 +443,33 @@ public final class EntityKinds {
             return kind;
         }
 
+        /**
+         * After vanilla's tick (its AI step, then travel: the mannequin has moved), the shadow turns its body as
+         * vanilla turns a mob's body after its move (Mob.tickHeadTurn: its BodyRotationControl, the body follows the
+         * walking direction or, standing, the head). Players' games turn a mannequin's body only after its facing
+         * (vanilla sends no body turn), so that body becomes the mannequin's facing.
+         */
+        @Override
+        public void tick() {
+            super.tick();
+            Mob s = shadow;
+            if (s == null || broken || isRemoved()) return;
+            try {
+                s.setPos(getX(), getY(), getZ());
+                s.xo = xo;
+                s.yo = yo;
+                s.zo = zo;
+                TICK_HEAD_TURN.invoke(s, 0f);
+                setYRot(s.yBodyRot);
+                setYHeadRot(s.getYHeadRot());
+                setYBodyRot(s.yBodyRot);
+            } catch (Throwable t) {
+                broken = true;
+                Kind k = kind;
+                problem(k != null ? k.id() : "mannequin", t);
+            }
+        }
+
         @Override
         protected void serverAiStep() {
             super.serverAiStep();
@@ -462,7 +489,8 @@ public final class EntityKinds {
         Mob s = shadowOf(k.brain().base(), (ServerLevel) host.level());
         for (Layer l : k.brain().layers()) applyLayer(s, l);
         applyMotor(s, k.motor());
-        FIRST_TICK.set(s, false);
+        s.setPersistenceRequired(); // its carrier is what lives in the world, and a mannequin never despawns
+        s.setYRot(host.getYRot());
         return s;
     }
 
@@ -477,25 +505,29 @@ public final class EntityKinds {
     private static void think(Body host, Kind k) throws Throwable {
         Mob s = host.shadow;
         if (s == null || s.level() != host.level()) s = host.shadow = makeShadow(host, k);
-        // in: the shadow is where the mannequin is, as big, turned the same way, in the same water and fire
-        DIMENSIONS.set(s, (EntityDimensions) DIMENSIONS.get(host));
-        EYE_HEIGHT.set(s, (float) EYE_HEIGHT.get(host));
+        // in: the shadow is where the mannequin is, its body turned the way the mannequin faces (the facing is
+        // where bodyTurn put the shadow's body, or where a command turned it), in the same water and fire. Its
+        // own walking direction (yRot) stays its own; its size is its own type's.
         s.setPos(host.getX(), host.getY(), host.getZ());
         s.setDeltaMovement(host.getDeltaMovement());
         s.setOnGround(host.onGround());
-        s.setYRot(host.getYRot());
         s.setXRot(host.getXRot());
         s.setYHeadRot(host.getYHeadRot());
-        s.setYBodyRot(host.yBodyRot);
+        s.setYBodyRot(host.getYRot());
         s.tickCount = host.tickCount;
+        FIRST_TICK.set(s, (boolean) FIRST_TICK.get(host));
         s.hurtTime = host.hurtTime;
         s.setRemainingFireTicks(host.getRemainingFireTicks());
         LAST_DAMAGE_SOURCE.set(s, (DamageSource) LAST_DAMAGE_SOURCE.get(host));
         LAST_DAMAGE_STAMP.set(s, (long) LAST_DAMAGE_STAMP.get(host));
         LAST_HURT_BY_MOB.set(s, (EntityReference) LAST_HURT_BY_MOB.get(host));
         LAST_HURT_BY_MOB_TIME.set(s, (int) LAST_HURT_BY_MOB_TIME.get(host));
-        NO_ACTION_TIME.set(s, 0); // as a persistent mob: mannequins never despawn
         UPDATE_FLUIDS.invoke(s);
+        s.checkDespawn(); // vanilla's despawn check, as the world runs it before each mob's tick (idle time near players)
+        if (s.isRemoved()) { // vanilla removed it (a monster's brain in peaceful): the mannequin stands as a plain one
+            host.broken = true;
+            return;
+        }
         SERVER_AI_STEP.invoke(s);
         // out: what vanilla's controls decided becomes the mannequin's own input
         host.xxa = s.xxa;
@@ -518,9 +550,9 @@ public final class EntityKinds {
 
     // ---- vanilla's protected parts, reached once ----
 
-    private static final MethodHandle SERVER_AI_STEP, UPDATE_FLUIDS, REGISTER_GOALS, CREATE_NAVIGATION;
-    private static final VarHandle DIMENSIONS, EYE_HEIGHT, FIRST_TICK, LAST_DAMAGE_SOURCE, LAST_DAMAGE_STAMP,
-            LAST_HURT_BY_MOB, LAST_HURT_BY_MOB_TIME, NO_ACTION_TIME, NAVIGATION, MALUS, GOAL_SELECTOR, TARGET_SELECTOR,
+    private static final MethodHandle SERVER_AI_STEP, UPDATE_FLUIDS, REGISTER_GOALS, CREATE_NAVIGATION, TICK_HEAD_TURN;
+    private static final VarHandle FIRST_TICK, LAST_DAMAGE_SOURCE, LAST_DAMAGE_STAMP,
+            LAST_HURT_BY_MOB, LAST_HURT_BY_MOB_TIME, NAVIGATION, MALUS, GOAL_SELECTOR, TARGET_SELECTOR,
             REQUIRED_PATH_LENGTH;
 
     static {
@@ -533,14 +565,12 @@ public final class EntityKinds {
             UPDATE_FLUIDS = entity.findVirtual(Entity.class, "updateFluidInteraction", MethodType.methodType(boolean.class));
             REGISTER_GOALS = mob.findVirtual(Mob.class, "registerGoals", MethodType.methodType(void.class));
             CREATE_NAVIGATION = mob.findVirtual(Mob.class, "createNavigation", MethodType.methodType(PathNavigation.class, Level.class));
-            DIMENSIONS = entity.findVarHandle(Entity.class, "dimensions", EntityDimensions.class);
-            EYE_HEIGHT = entity.findVarHandle(Entity.class, "eyeHeight", float.class);
+            TICK_HEAD_TURN = mob.findVirtual(Mob.class, "tickHeadTurn", MethodType.methodType(void.class, float.class));
             FIRST_TICK = entity.findVarHandle(Entity.class, "firstTick", boolean.class);
             LAST_DAMAGE_SOURCE = living.findVarHandle(LivingEntity.class, "lastDamageSource", DamageSource.class);
             LAST_DAMAGE_STAMP = living.findVarHandle(LivingEntity.class, "lastDamageStamp", long.class);
             LAST_HURT_BY_MOB = living.findVarHandle(LivingEntity.class, "lastHurtByMob", EntityReference.class);
             LAST_HURT_BY_MOB_TIME = living.findVarHandle(LivingEntity.class, "lastHurtByMobTimestamp", int.class);
-            NO_ACTION_TIME = living.findVarHandle(LivingEntity.class, "noActionTime", int.class);
             NAVIGATION = mob.findVarHandle(Mob.class, "navigation", PathNavigation.class);
             MALUS = mob.findVarHandle(Mob.class, "pathfindingMalus", Map.class);
             GOAL_SELECTOR = mob.findVarHandle(Mob.class, "goalSelector", GoalSelector.class);

@@ -77,6 +77,7 @@ public final class Lullaby extends JavaPlugin {
             return;
         }
 
+        DevCape.start(this); // first, so every other cape/skin change overrides it (DevCape.java)
         io.github.kupfermeister.lullaby.nms.CustomBlocks.start(this, getDataPath());
         io.github.kupfermeister.lullaby.nms.EntityKinds.start(this); // mobs of a register_entity{ } kind, as they enter a world
         getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> {

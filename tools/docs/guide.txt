@@ -53,31 +53,30 @@ status: confirmed
 
 --[[doc
 id: guide_first
-name: Your first script
+name: First script
 kind: guide
 group: Guide
 also: guide_docs start
 words: first script hello world command reload try colors syntax legend doing reading braces brackets file
-lead: A command that greets you, and how to read the docs.
+lead: Register a custom command that sends a message.
 text:
-  Make `scripts/hello.lua`:
+  Make `scripts/helloworld.lua`:
   ```
-  -- /hello greets whoever types it
-  register_command{ "hello", function(context)
-    message{ player = context.player, text = "Hello, " .. context.player.name .. "!" }
+  register_command{ "helloworld", function(context)
+    message{ player = context.player, text = "Hello World" }
   end }
   ```
-  Type `/lullaby reload` (green: loaded; red: an error), then `/hello`.
-  - `register_command{ "hello", function(context) ... end }` adds /hello; the function runs each time someone types it. `context.player` is who typed it.
+  Type `/lullaby reload` then `/helloworld`.
+  - `register_command{ "helloworld", function(context) ... end }` adds /helloworld; the function runs each time someone types it. `context.player` is who typed it.
   - `message{ player = ..., text = ... }` sends a chat message.
   The file's top level runs once while loading; functions inside run later, when something happens. Every symbol here (`--`, `..`, `function`, `end`) is explained on the next page.
 
   ## Reading the docs
   - `{ }` **does** something (copper): `message{ player = player, text = "Hi" }`, fields by name.
   - `( )`, `.` and `:` only **read** (teal): `player("Notch")`, `player.name`.
-  - Gold is a type, violet an event, pale blue a field name, bold is Lua itself. Every colored name is a link.
+  - Gold is a type, violet an event, pale blue a field name, bold is Lua itself.
   - On a page: **Arguments** is what you give, **Fields** what you can read, **For experts** can be skipped.
-status: unconfirmed
+status: confirmed
 ]]
 
 --[[doc

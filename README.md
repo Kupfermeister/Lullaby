@@ -25,7 +25,7 @@ I focus on adding at minimum all functionality Skript or Denizen has and making 
 - precise sounds, aka you can play only music/game/creative/aria_math
 - blenderbridge, an additional blender plugin that can hook into your server with lullaby and display meshes in real time
   (good building tool)
-- sound mosaicing algorithm, put an mp3 into the according folder and play that mp3 using a mosaic with minecraft sound
+- sound mosaicing algorithm, put an mp3 into the according folder and play that mp3 using a mosaic with minecraft sounds (discontinued for now, might return to it later, but it works flawed)
 - register bregardier commands (the ones where the args have different colors like in vanilla)
 - (wip: register custom blocks / overwrite existing with clientside appearances)
 - (wip: register custom items / overwrite existing with clientside appearances)

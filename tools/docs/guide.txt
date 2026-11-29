@@ -460,6 +460,42 @@ status: unconfirmed
 ]]
 
 --[[doc
+id: guide_mining
+name: Mining speed
+kind: guide
+group: Guide
+words: mining speed break breaking dig digging hardness formula fast slow instant haste fatigue efficiency tool pickaxe custom_hardness
+lead: Change how fast players mine in a world: copy vanilla's formula into register_world{ } and change it.
+text:
+  First turn on server-side mining: `custom_hardness = true` in `plugins/lullaby/config.lua`. Then the server mines every block, and a world can bring its own `mining_speed`. It runs every tick for each player mining and gives the share of the block broken per tick: the block breaks at 1, so 0.25 takes 4 ticks, `0` never breaks and `math.huge` breaks at once.
+  This is vanilla's own formula (Minecraft 26.3), the one every world without `mining_speed` uses:
+  ```
+  register_world{
+    "arena",
+    mining_speed = function(m)
+      if m.hardness == -1 then return 0 end                 -- bedrock and the like
+      local speed = m.tool_speed                            -- the held item on this block (hand: 1)
+      if speed > 1 then speed = speed + m.mining_efficiency end -- Efficiency
+      if m.haste > 0 then speed = speed * (1 + m.haste * 0.2) end
+      if m.mining_fatigue > 0 then speed = speed * 0.3 ^ m.mining_fatigue end
+      speed = speed * m.block_break_speed
+      if m.eyes_in_water then speed = speed * m.submerged_mining_speed end
+      if not m.on_ground then speed = speed / 5 end
+      return speed / m.hardness / (m.correct_tool_for_drops and 30 or 100)
+    end,
+  }
+  ```
+  - `m.player`, `m.block`, `m.state`: who mines what: a player, a block and a block_state, as everywhere else.
+  - `m.hardness`: the block's, or this world's own from `blocks = { ... }`. `m.correct_tool_for_drops`: true when the tool gets the block's drops.
+  - `m.haste` and `m.mining_fatigue` are effect levels, 0 for none (Haste II is 2; Conduit Power counts as haste).
+  - `m.mining_efficiency`, `m.block_break_speed`, `m.submerged_mining_speed`: the player's attributes.
+  - Try: `return 0.05` mines every block in one second; drop the `on_ground` line and mining in the air is as fast as on the ground.
+  ! It runs every tick, so keep it short and never wait in it. An error or a result that isn't a number of 0 or more is a red error, and that block doesn't break until it's fixed.
+  More: [register_world{ }](#register_world).
+status: unconfirmed
+]]
+
+--[[doc
 id: guide_next
 name: Where next
 kind: guide

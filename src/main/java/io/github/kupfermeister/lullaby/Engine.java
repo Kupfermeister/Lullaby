@@ -142,8 +142,8 @@ public final class Engine {
     }
 
     /**
-     * The config's mining_speed for one player mining one block (BreakSpeed, with custom_hardness on): progress per
-     * tick. 0 (nothing is mined) while no Lua state is loaded; Lua reports the config's own errors and gives 0 then.
+     * The world's mining_speed for one player mining one block (BreakSpeed, with custom_hardness on): progress per
+     * tick. 0 (nothing is mined) while no Lua state is loaded; Lua reports a script's errors and gives 0 then.
      */
     private double miningSpeed(io.github.kupfermeister.lullaby.nms.BreakSpeed.Mining m) {
         if (runtime == null) return 0;

@@ -125,9 +125,9 @@ end
 local debug_getinfo = debug.getinfo -- private copy: the sandbox removes debug from scripts' reach
 local meta_of = I.debug_getmetatable
 local REGISTER_TAKES = I.takes(1, "generator", "dimension", "biome", "layers", "seed", "structures", "load",
-	"game_mode", "inventory", "gamerules", "forced_spawn", "marks", "blocks", "entering", "leaving")
+	"game_mode", "inventory", "gamerules", "forced_spawn", "marks", "blocks", "entering", "leaving", "mining_speed")
 local declared = {}   -- this load: what Java gets, one table per register_world{ }
-local own = {}        -- this load: full id -> { marks = , entering = , leaving = }
+local own = {}        -- this load: full id -> { marks = , entering = , leaving = , mining_speed = }
 local registered = {} -- after loading: the same (the load's own table, swapped in whole)
 
 -- A plain table copied deep; values (vec3, item_stack, ...) and functions stay as they are.
@@ -167,7 +167,7 @@ name: register_world{ }
 kind: doing
 group: Worlds
 words: world settings rules arena lobby minigame gamerule game mode gamemode adventure creative inventory group kit separate spawn forced dimension datapack generator template instance marks points entering leaving join enter
-syntax: register_world{ text | world, generator = text, dimension = text, seed = number | text, load = boolean, game_mode = text, inventory = text, gamerules = { ... }, forced_spawn = false | vec3 | location, marks = { ... }, blocks = { ... }, entering = function, leaving = function, ... }
+syntax: register_world{ text | world, generator = text, dimension = text, seed = number | text, load = boolean, game_mode = text, inventory = text, gamerules = { ... }, forced_spawn = false | vec3 | location, marks = { ... }, blocks = { ... }, entering = function, leaving = function, mining_speed = function, ... }
 lead: Declares a world and how it works: it is made if it doesn't exist, loaded (unless load = false) and gets its settings at every load of the scripts. Players get the world's game mode and the inventory of its group whenever they get into it. The world goes first, without a field name; every other field is optional.
 arg: 1 | text · world | The world's name ("arena", "minecraft:overworld"). The main world works too, for everything except the generator fields.
 arg: generator? | text | "void", "flat", "normal", "large_biomes", "amplified" or "dimension" (the generator of the dimension below, for example a datapack's own terrain). Used for new terrain: chunks made before stay as they are. Default for a new world: "normal"; an existing world keeps its own unless you give one.
@@ -185,8 +185,9 @@ arg: marks? | table | Your own fixed values for this world: places, numbers, any
 arg: blocks? | table | register_block{ } over the blocks of this world only, keys as register_block{ } takes them ("stone", "#logs", "*"): { ["*"] = { hardness = -1 } } (a lobby where nothing breaks), { stone = { appearance = "red_wool" } }. Takes appearance, particles, break_sound, hit_sound, entity and hardness (needs custom_hardness = true in the config); a field you don't give stays as register_block{ } (or vanilla) has it. Other fields (sound, friction, loot, tags, carrier, ...) are one value for the whole server, kept in the game's block itself, so they can only be set with register_block{ }. With custom_hardness off, an appearance that mines differently is an error, as in register_block{ }.
 arg: entering? | function | Runs as its own task when a player gets into the world, with event.player, event.world, event.from (the world they came from, nil at join) and event.cause ("teleport", "portal", "respawn", "join", "first_join"). It runs after the inventory swap and the game mode.
 arg: leaving? | function | Runs when a player goes into another world, with event.player, event.world (the one being left), event.to and event.cause. It runs before the inventory swap.
+arg: mining_speed? | function | How fast players mine in this world (needs custom_hardness = true in the config). Runs every tick for each player mining a block, with m.player, m.block, m.state, m.hardness, m.tool_speed, m.correct_tool_for_drops, m.mining_efficiency, m.haste, m.mining_fatigue, m.block_break_speed, m.submerged_mining_speed, m.eyes_in_water and m.on_ground, and gives the share of the block broken per tick (it breaks at 1; 0 never, math.huge at once). Default: vanilla's formula, written out on the guide page Mining speed to copy and change. It can't wait; an error or a result that isn't a number of 0 or more is a red error and that block doesn't break.
 returns: nothing
-note: Only while scripts load (at the top of a file), like register_block{ }. Copies made by copy_world{ } follow the registration of the world they were copied from (gamerules, game mode, group, forced spawn, marks, blocks, entering and leaving), so one register_world{ } covers arena_1 to arena_50. Unregistered worlds are in group "default" and keep vanilla's game mode, so register the main world too if players come back from an adventure-mode arena. A generator, dimension or seed change on a world that is loaded right now takes effect the next time it loads (the main world's comes from server.properties). Removing a register_world{ } keeps the world and its files; it just has no rules any more.
+note: Only while scripts load (at the top of a file), like register_block{ }. Copies made by copy_world{ } follow the registration of the world they were copied from (gamerules, game mode, group, forced spawn, marks, blocks, entering, leaving and mining_speed), so one register_world{ } covers arena_1 to arena_50. Unregistered worlds are in group "default" and keep vanilla's game mode, so register the main world too if players come back from an adventure-mode arena. A generator, dimension or seed change on a world that is loaded right now takes effect the next time it loads (the main world's comes from server.properties). Removing a register_world{ } keeps the world and its files; it just has no rules any more.
 example:
   register_world{
     "arena",
@@ -219,7 +220,7 @@ example:
 expert: Thread | main thread, like every script
 expert: Cost | at load: each world to make or load stands the server still for 0.05–1 s, a normal-terrain world several seconds; a swap of inventory groups 0.1–1 ms per player (guess, not measured)
 expert: Under the hood | nms/WorldRules.java writes vanilla's world_gen_settings.dat (the dimension's type and generator) and loads through Paper's WorldCreator; groups are swapped in nms/PlayerGroups.java inside the player's own vanilla file, so every group saves in the same write (no new way to dupe items)
-expert: Can fail | at load: an unknown field (the error lists the ones it takes), a bad name, the same world twice, an unknown generator, dimension, biome, block, gamerule or game mode, a gamerule value of the wrong kind, generator fields on the main world, the world is being copied right now, used after loading
+expert: Can fail | at load: an unknown field (the error lists the ones it takes), a bad name, the same world twice, an unknown generator, dimension, biome, block, gamerule or game mode, a gamerule value of the wrong kind, generator fields on the main world, mining_speed with custom_hardness off, the world is being copied right now, used after loading
 expert: Reload | settings and functions change at once; generator changes on loaded worlds wait for their next load
 expert: Time limit | not checked: it does no work in the game while loading
 status: unconfirmed
@@ -232,11 +233,16 @@ function lib.register_world(a)
 	local name = world_at(a, 1, "register_world{}", "id", example)
 	I.only(a, "register_world{}", REGISTER_TAKES, 2)
 	local id = J.world_full_id(name, "register_world{}")
-	for _, key in ipairs({ "entering", "leaving" }) do
-		-- FORMAT: entering or leaving that isn't a function
+	for _, key in ipairs({ "entering", "leaving", "mining_speed" }) do
+		-- FORMAT: entering, leaving or mining_speed that isn't a function
 		if a[key] ~= nil and type(a[key]) ~= "function" then
 			error("register_world{}: " .. key .. " must be a function, got " .. I.type_name(a[key]), 2)
 		end
+	end
+	-- FORMAT: mining_speed while the games mine by themselves
+	if a.mining_speed ~= nil and not I.custom_hardness then
+		error("register_world{}: mining_speed needs custom_hardness = true in the config (while it is off, the players'"
+			.. " games mine by themselves, the vanilla way)", 2)
 	end
 	for _, key in ipairs({ "marks", "blocks", "gamerules" }) do
 		-- FORMAT: marks, blocks or gamerules that isn't a plain table
@@ -264,7 +270,8 @@ function lib.register_world(a)
 		gamerules = a.gamerules, forced_spawn = spawn_of(a.forced_spawn),
 		has_entering = a.entering ~= nil, has_leaving = a.leaving ~= nil, file = file, line = line,
 	}
-	own[id] = { marks = a.marks and deep_copy(a.marks) or {}, entering = a.entering, leaving = a.leaving }
+	own[id] = { marks = a.marks and deep_copy(a.marks) or {}, entering = a.entering, leaving = a.leaving,
+		mining_speed = a.mining_speed }
 end
 
 -- After all scripts loaded (before register_block{ }s apply): Java applies every registration at once.
@@ -303,6 +310,76 @@ function I.world_event(kind, uuid, world, other, cause)
 	else event.to = other and I.world_by_id(other) or nil end
 	-- FORMAT: via line of a register_world{} entering or leaving function
 	I.start_task(f, { event, n = 1 }, "register_world{} " .. kind .. " " .. world)
+end
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- mining_speed (nms/BreakSpeed.java, with custom_hardness on): every tick for each player mining
+-- ---------------------------------------------------------------------------------------------------------------
+
+-- Vanilla's formula written out by hand (Player.getDestroySpeed and BlockBehaviour.getDestroyProgress, Minecraft
+-- 26.3; jft's yes 2026-11-29): used in every world whose register_world{ } has no mining_speed. The guide page
+-- guide_mining (tools/docs/guide.txt) shows the same text: change both together, and on a Minecraft update that
+-- changes mining.
+local function vanilla_mining_speed(m)
+	if m.hardness == -1 then return 0 end
+	local speed = m.tool_speed
+	if speed > 1 then speed = speed + m.mining_efficiency end
+	if m.haste > 0 then speed = speed * (1 + m.haste * 0.2) end
+	if m.mining_fatigue > 0 then speed = speed * 0.3 ^ m.mining_fatigue end
+	speed = speed * m.block_break_speed
+	if m.eyes_in_water then speed = speed * m.submerged_mining_speed end
+	if not m.on_ground then speed = speed / 5 end
+	return speed / m.hardness / (m.correct_tool_for_drops and 30 or 100)
+end
+
+local MINING_HAS = "player, block, state, hardness, tool_speed, correct_tool_for_drops, mining_efficiency, haste, "
+	.. "mining_fatigue, block_break_speed, submerged_mining_speed, eyes_in_water, on_ground"
+-- m.helth is an error naming what m has, not nil (as on every Lullaby value)
+local MINING_META = {
+	__index = function(_, key) I.no_field("mining_speed's m", key, MINING_HAS, 2) end, -- FORMAT: kind in the message
+	__metatable = false,
+}
+
+local mining_origin -- the via line of the mining_speed running now
+local function mining_error(message)
+	I.report("error", nil, 2, message, mining_origin)
+	return message
+end
+
+-- Java (LuaRuntime.miningSpeed): one player mining one block. Gives the progress per tick, 0 or more (math.huge: at
+-- once); an error or an unusable result is reported (red, repeats collapsed) and gives 0: that block doesn't break.
+function I.mining_speed(uuid, world, x, y, z, state, hardness, tool_speed, correct, efficiency, haste, fatigue,
+		break_speed, submerged, in_water, on_ground)
+	local r = next(registered) ~= nil and registration(world) or nil -- no register_world{ }: no call into Java
+	local f = r and r.mining_speed or vanilla_mining_speed
+	local m = setmetatable({
+		player = I.player_by_uuid(uuid),
+		block = I.block_at(world, x, y, z),
+		state = I.block_state_by_id(state),
+		hardness = hardness,
+		tool_speed = tool_speed,
+		correct_tool_for_drops = correct,
+		mining_efficiency = efficiency,
+		haste = haste,
+		mining_fatigue = fatigue,
+		block_break_speed = break_speed,
+		submerged_mining_speed = submerged,
+		eyes_in_water = in_water,
+		on_ground = on_ground,
+	}, MINING_META)
+	mining_origin = "register_world{} mining_speed " .. world -- FORMAT: via line of a mining_speed function
+	local ok, result = xpcall(f, mining_error, m)
+	if not ok then return 0 end
+	-- NaN (0 / 0: no speed on a block of hardness 0) never reaches 1, as in vanilla: no progress, no error
+	if result ~= result then return 0 end
+	if type(result) ~= "number" or result < 0 then
+		local info = debug_getinfo(f, "S")
+		-- FORMAT: a mining_speed function gave something else than a number of 0 or more
+		J.report("error", info.source:sub(2), info.linedefined, mining_origin,
+			"mining_speed must give a number of 0 or more, got " .. I.to_text(result))
+		return 0
+	end
+	return result
 end
 
 local LOAD_TAKES = I.takes(1)

@@ -59,9 +59,10 @@ import org.bukkit.plugin.Plugin;
  * <p>Only the game is told 0: the server's own attribute never changes. <b>The server mines</b> as vanilla's server
  * does: it already follows the mining from "start digging" on and sends the hit events; it only waits for the game's
  * "done", which never comes at 0. So every tick, for each player mining a block the server mines, the progress is
- * the config's {@code mining_speed} × ticks ({@link #progress}: Java hands it vanilla's real values, the tool speed,
- * attributes, effect levels, the hardness; the formula itself lives only in config.lua, its default is vanilla's
- * written out, jft's yes 2026-11-29), the player gets vanilla's crack stage packets, other players vanilla's
+ * the world's {@code mining_speed} × ticks ({@link #progress}: Java hands it vanilla's real values, the tool speed,
+ * attributes, effect levels, the hardness; the formula itself lives only in Lua: register_world{ mining_speed = },
+ * else vanilla's written out in worlds.lua, jft's yes 2026-11-29), the player gets vanilla's crack stage packets,
+ * other players vanilla's
  * {@code destroyBlockProgress} with that stage (vanilla's own ones carry its own formula's stage: the hook puts this
  * one in), and at 1 vanilla breaks the block (events, drops, tool damage as always). Vanilla sends the break event
  * (2001) to everyone but the breaker, whose game normally plays it itself; here the breaker gets vanilla's same packet.
@@ -109,7 +110,7 @@ public final class BreakSpeed {
             if (e instanceof PlayerJoinEvent join) hook(((org.bukkit.craftbukkit.entity.CraftPlayer) join.getPlayer()).getHandle());
         }, plugin);
         // Vanilla decides at the first hit whether a block breaks at once, with its own formula. Here that decision
-        // uses the config's mining_speed: at once -> vanilla's insta break; not at once although vanilla would ->
+        // uses the world's mining_speed: at once -> vanilla's insta break; not at once although vanilla would ->
         // vanilla's start is stopped and its mining fields set as vanilla sets them, so the tick below mines it.
         Bukkit.getPluginManager().registerEvent(BlockDamageEvent.class, JOINS, EventPriority.LOWEST, (listener, e) -> {
             if (!(e instanceof BlockDamageEvent b)) return;
@@ -198,10 +199,10 @@ public final class BreakSpeed {
      */
     private static final Map<Integer, Integer> STAGES = new java.util.concurrent.ConcurrentHashMap<>();
 
-    // ---- the config's mining_speed ------------------------------------------------------------------------------
+    // ---- the world's mining_speed -------------------------------------------------------------------------------
 
     /**
-     * What the config's {@code mining_speed} gets: vanilla's own values for this player and block, each read where
+     * What a world's {@code mining_speed} gets: vanilla's own values for this player and block, each read where
      * vanilla's Player.getDestroySpeed and BlockBehaviour.getDestroyProgress read it. hardness: the world's own
      * (register_world{ blocks = }) or the block's; haste and miningFatigue: effect levels (amplifier + 1, 0: none;
      * haste is vanilla's "dig speed", the stronger of Haste and Conduit Power).
@@ -211,7 +212,7 @@ public final class BreakSpeed {
                          double blockBreakSpeed, double submergedMiningSpeed, boolean eyesInWater, boolean onGround) {
     }
 
-    /** Runs the config's mining_speed (the Engine, for its whole life): progress per tick, 0 or more. */
+    /** Runs the world's mining_speed (the Engine, for its whole life): progress per tick, 0 or more. */
     public interface Formula {
         double progress(Mining m);
     }
@@ -222,7 +223,7 @@ public final class BreakSpeed {
         formula = f;
     }
 
-    /** Mining progress per tick for this player on this block: the config's mining_speed. Main thread. */
+    /** Mining progress per tick for this player on this block: the world's mining_speed. Main thread. */
     static float progress(BlockState state, ServerPlayer player, BlockPos pos) {
         MobEffectInstance fatigue = player.getEffect(MobEffects.MINING_FATIGUE);
         Mining m = new Mining(player, pos, state, CustomBlocks.hardness(state, player, pos),
@@ -433,7 +434,7 @@ public final class BreakSpeed {
 
         /**
          * Another player's crack stage: vanilla's own packet carries its own formula's stage, so the server's stage
-         * (the config's mining_speed) goes into that field.
+         * (the world's mining_speed) goes into that field.
          */
         private static ClientboundBlockDestructionPacket stage(ClientboundBlockDestructionPacket d) {
             Integer s = d.getProgress() >= 0 ? STAGES.get(d.getId()) : null;

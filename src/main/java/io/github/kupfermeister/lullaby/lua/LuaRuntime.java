@@ -72,7 +72,7 @@ public final class LuaRuntime {
     }
 
     /**
-     * The config's mining_speed (core.lua I.mining_speed, nms/BreakSpeed.java): progress per tick, 0 or more. Lua gets
+     * The world's mining_speed (worlds.lua I.mining_speed: register_world{ mining_speed = }, else vanilla's, nms/BreakSpeed.java): progress per tick, 0 or more. Lua gets
      * plain values only: the player's UUID, the world, x, y, z, the state number, then vanilla's values in
      * BreakSpeed.Mining's order.
      */
@@ -96,7 +96,7 @@ public final class LuaRuntime {
             lua.push(m.submergedMiningSpeed());
             lua.push(m.eyesInWater());
             lua.push(m.onGround());
-            enterLua("mining_speed (config)", 16, 1);
+            enterLua("mining_speed", 16, 1);
             return lua.toNumber(-1);
         } finally {
             lua.setTop(top);

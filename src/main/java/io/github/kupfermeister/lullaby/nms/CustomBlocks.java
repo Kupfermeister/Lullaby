@@ -136,7 +136,7 @@ import org.bukkit.plugin.Plugin;
  * shows there; particles = false drops them, break_sound and hit_sound turn 2001 into the particles-only 2014 and 2020
  * into 2019.</li>
  * <li><b>Mining.</b> The game works out mining speed from the block it is shown. With {@code custom_hardness} on,
- * the server does all mining ({@link BreakSpeed}, with the config's mining_speed formula). With it off, a block whose appearance mines differently is
+ * the server does all mining ({@link BreakSpeed}, with the world's mining_speed formula). With it off, a block whose appearance mines differently is
  * refused (red error) and shown as itself.</li>
  * <li><b>Bukkit.</b> Its Material list is fixed (a Java enum): {@code getType()} gives the carrier's. Paper's block
  * registry (BlockType) does have the new block.</li>
@@ -286,7 +286,7 @@ public final class CustomBlocks {
     }
 
     /**
-     * The hardness the server mines this block with (the config's mining_speed gets it, BreakSpeed): the world's own
+     * The hardness the server mines this block with (the world's mining_speed gets it, BreakSpeed): the world's own
      * when register_world{ blocks = } gives one (a copy: its template's), else the block's (vanilla's destroySpeed).
      * Main thread.
      */

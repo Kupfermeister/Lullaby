@@ -30,7 +30,9 @@ body { font: 15px/1.6 Inter, system-ui, sans-serif; }
 code, .mono { font-family: inherit; font-size: 13.5px; }
 a { color: inherit; text-decoration: none; }
 
-.layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); min-height: 100vh; }
+/* The page stands in the middle of the space right of the side list (empty columns 2 and the last share what is left). */
+.layout { display: grid; grid-template-columns: 270px 1fr minmax(0, 980px) 1fr; min-height: 100vh; }
+aside, #page, #toc { grid-row: 1; } aside { grid-column: 1; } #page { grid-column: 3; }
 /* The side list scrolls on its own and never scrolls the page behind it. */
 aside { background: var(--side); border-right: 1px solid var(--line); padding: 28px 20px;
   position: sticky; top: 0; height: 100vh; overflow-y: auto; overscroll-behavior: contain; }
@@ -55,7 +57,8 @@ details[open] > summary > .chev { transform: rotate(90deg); }
 .item.on { background: var(--panel); border-left-color: var(--dim); }
 
 main { padding: 40px 48px 80px; max-width: 980px; width: 100%; }
-.card { background: var(--box); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+/* clip, not hidden: hidden would make the card a scroll box of its own */
+.card { background: var(--box); border: 1px solid var(--line); border-radius: 10px; overflow: clip; }
 .head { padding: 24px 28px 22px; }
 .top { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
 .kind { color: var(--dim); font-size: 13px; }
@@ -67,13 +70,13 @@ section, details { border-top: 1px solid var(--line); padding: 16px 28px; }
 h2 { font-size: 13px; font-weight: 600; color: var(--dim); margin: 0 0 8px; }
 section table tr:last-child td { border-bottom: 0; }
 table { border-collapse: collapse; width: 100%; }
-td { padding: 7px 12px 7px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
-td:first-child { white-space: nowrap; width: 22%; }
-td:nth-child(2) { width: 24%; }
+td { padding: 9px 16px 9px 0; vertical-align: top; border-bottom: 1px solid var(--line); }
+td:last-child { padding-right: 0; }
+/* rowOf(): the name with its type and how to set it under it, the text beside it */
+td.k { width: 30%; overflow-wrap: anywhere; }
+.meta { font-size: 12.5px; color: var(--dim); margin-top: 2px; }
+.nerd td:first-child { white-space: nowrap; width: 22%; }
 .opt { color: var(--dim); font-size: 12px; }
-/* object pages (Docs.java objects()): field, type, how to change it, text */
-table.props td:first-child { width: 18%; } table.props td:nth-child(2) { width: 16%; } table.props td:nth-child(3) { width: 22%; }
-table.props tr.head td { color: var(--dim); font-size: 12px; }
 .links { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
 .links ul { list-style: none; padding: 0; margin: 0; }
 .links li { padding: 2px 0; }
@@ -90,11 +93,12 @@ summary { cursor: pointer; color: var(--dim); font-size: 13px; font-weight: 600;
 /* the right column (wide screens only): the page's parts and its connections, beside the page as it scrolls */
 #toc { display: none; }
 @media (min-width: 1400px) {
-  .layout { grid-template-columns: 270px minmax(0, 980px) minmax(0, 1fr); }
-  #toc { display: block; position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto;
-    padding: 40px 24px 40px 0; font-size: 13px; }
-  #toc ul { list-style: none; padding: 0; margin: 0 0 24px; }
-  #toc li { padding: 2px 0; }
+  .layout { grid-template-columns: 270px 1fr minmax(0, 980px) 190px 1fr; }
+  #toc { display: block; grid-column: 4; position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto;
+    padding: 48px 0 40px; font-size: 12px; line-height: 1.5; }
+  #toc h2 { font-size: 12px; margin-bottom: 6px; }
+  #toc ul { list-style: none; padding: 0; margin: 0 0 20px; }
+  #toc li { padding: 1px 0; }
   #toc a { color: var(--dim); } #toc a:hover { color: var(--text); }
   #toc .links { grid-template-columns: 1fr; gap: 12px; }
   .conn-main { display: none; }
@@ -107,8 +111,6 @@ tr.hit td { background: var(--panel); }
 #filter { width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--text); border-radius: 6px;
   padding: 7px 10px; font: inherit; font-size: 13.5px; outline: none; }
 #filter:focus { border-color: var(--doing); }
-/* the header row of a field table stays visible while its rows scroll by */
-table.props tr.head td { position: sticky; top: 0; background: var(--bg); z-index: 1; }
 ul.cols { columns: 3 180px; list-style: none; padding: 0; margin: 0; }
 .draft { display: inline-block; margin-left: 10px; font-size: 11px; color: var(--dim); border: 1px solid var(--line);
   border-radius: 10px; padding: 1px 8px; vertical-align: middle; }
@@ -136,8 +138,10 @@ details.pkt table { margin: 0 0 8px 18px; width: calc(100% - 18px); }
 details.pkt tr.word td:first-child { padding-left: 18px; }
 /* new or changed lately (Docs.java fresh), two levels (jft 2026-11-29): the newest change filled in the text color,
    the one before only outlined. No color of its own: every color already means a kind. */
-.fresh { display: inline-block; background: var(--text); color: var(--bg); border-radius: 3px; padding: 0 5px;
-  margin-left: 8px; font-size: 10.5px; line-height: 16px; font-weight: 600; white-space: nowrap; vertical-align: 1px; }
+/* inline-flex: the text sits in the middle of the box; middle: the box in the middle of the line */
+.fresh { display: inline-flex; align-items: center; justify-content: center; height: 15px; min-width: 15px;
+  background: var(--text); color: var(--bg); border-radius: 3px; padding: 0 4px; margin-left: 8px; font-size: 10px;
+  line-height: 1; font-weight: 600; white-space: nowrap; vertical-align: middle; position: relative; top: -1px; }
 .fresh.f2 { background: none; color: var(--dim); box-shadow: inset 0 0 0 1px var(--dim); }
 .item .fresh { margin-left: 6px; }
 /* a complex page (BIG_CHARS below): a small page icon after its name in the list */
@@ -155,6 +159,10 @@ details.pkt tr.word td:first-child { padding-left: 18px; }
 .pager a { color: var(--dim); } .pager a:hover { color: var(--text); }
 @media (max-width: 760px) {
   .layout { grid-template-columns: 1fr; }
+  aside, #page { grid-column: auto; grid-row: auto; }
+  /* phones: the name above its text, so the text keeps the whole width */
+  td.k, td.k + td { display: block; width: auto; padding-right: 0; }
+  td.k { border-bottom: 0; padding-bottom: 2px; }
   aside { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 20px 16px; }
   main { padding: 28px 16px 60px; }
   h1 { font-size: 26px; }
@@ -252,6 +260,10 @@ function short(d) {
 const typed = s => esc(s).split(" · ").map(x => `<span class="c-type mono">${x.replace(/[A-Za-z_]\w*/g, w => link(OBJ[w] || w, w))}</span>`).join(' <span class="c-dim">or</span> ');
 // An object page's fields: name, type, how to change it (a doing page, an assignment, or read only), text.
 // An assignment is code, then maybe a note in brackets ("world.data = { } (only while loaded)"): only the code is painted.
+// A table row (jft 2026-11-29: tables revamped): the name with what to know about it under it (type, how to set it),
+// the text beside it, so the text gets most of the width.
+const rowOf = (name, meta, desc, attrs = "") => `<tr${attrs}><td class="k"><div class="mono c-field">${name}</div>`
+  + meta.filter(Boolean).map(m => `<div class="meta">${m}</div>`).join("") + `</td><td>${desc}</td></tr>`;
 function props(e) {
   const code = a => { const m = a.match(/^(.*?)\s*(\(.*\))?$/); return `<span class="mono">${paint(m[1])}</span>${m[2] ? ` <span class="opt">${esc(m[2])}</span>` : ""}`; };
   const change = (by, assign) => [by ? link(by, `<span class="mono c-doing">${esc(BY[by]?.name || by)}</span>`) : "",
@@ -259,13 +271,15 @@ function props(e) {
   // every part a known type ("number · nil", "list of entity"): linked and gold; anything else as written, dim
   const known = t => t.split(" · ").every(x => { x = x.replace(/^list of /, ""); return BY[x] || TYPES.has(x) || OBJ[x]; });
   const names = n => n.split(" · ").map(x => link(fieldPage(e.id, x.trim()), "." + esc(x.trim()))).join(", ");
-  const row = ([n, t, d, by, assign, from]) =>
-    `<tr><td class="mono c-field">${names(n)}${from ? ` <span class="opt">from ${link(OBJ[from] || from, esc(from))}</span>` : ""}</td><td>${known(t) ? typed(t) : `<span class="c-dim mono">${esc(t)}</span>`}</td>${by || assign ? `<td>${change(by, assign)}</td>` : ""}<td>${short(d)}</td></tr>`;
+  const row = ([n, t, d, by, assign, from]) => rowOf(names(n),
+    [known(t) ? typed(t) : `<span class="mono">${esc(t)}</span>`,
+     from ? `from ${link(OBJ[from] || from, esc(from))}` : "",
+     by || assign ? `set with ${change(by, assign)}` : ""], short(d));
   const settable = e.props.filter(p => p[3] || p[4]), read = e.props.filter(p => !(p[3] || p[4]));
   // Many fields (entity has 60): a box that hides the rows not containing the typed text.
   return (e.props.length > 15 ? `<section><input id="filter" placeholder="Filter fields" autocomplete="off" spellcheck="false"></section>` : "")
-    + (settable.length ? `<section><h2>Settable fields</h2><table class="props"><tr class="head"><td>field</td><td>type</td><td>set with</td><td></td></tr>${settable.map(row).join("")}</table></section>` : "")
-    + (read.length ? `<section><h2>Read-only fields</h2><table class="props"><tr class="head"><td>field</td><td>type</td><td></td></tr>${read.map(row).join("")}</table></section>` : "");
+    + (settable.length ? `<section><h2>Settable fields</h2><table class="props">${settable.map(row).join("")}</table></section>` : "")
+    + (read.length ? `<section><h2>Read-only fields</h2><table class="props">${read.map(row).join("")}</table></section>` : "");
 }
 // A field page (kind field): whose field it is, its type, how to set it, the same name on other objects.
 function fieldBody(e) {
@@ -335,9 +349,9 @@ function tree(rows) {
       out += `<details class="pkt"><summary>${ICON.chev}<span class="mono c-field">e.packet == "${esc(p[0])}"</span>${esc(d)}</summary><table>`;
       open = true;
     } else if (p.length === 2) {
-      out += `<tr><td class="mono c-field">e.${esc(p[1])}</td><td>${BY[t] || TYPES.has(t) ? typed(t) : `<span class="c-dim mono">${esc(t)}</span>`}</td><td>${esc(d)}</td></tr>`;
+      out += rowOf("e." + esc(p[1]), [BY[t] || TYPES.has(t) ? typed(t) : `<span class="mono">${esc(t)}</span>`], esc(d));
     } else {
-      out += `<tr class="word"><td class="mono"><span class="c-dim">== </span>"${esc(p[2])}"</td><td></td><td>${esc(d)}</td></tr>`;
+      out += `<tr class="word"><td class="k mono"><span class="c-dim">== </span>"${esc(p[2])}"</td><td>${esc(d)}</td></tr>`;
     }
   }
   return open ? out + "</table></details>" : out;
@@ -369,13 +383,13 @@ function show(address) {
     ${e.note ? `<div class="note"><b>${ICON.warn}</b> ${esc(e.note)}</div>` : ""}</div>
     ${e.text ? `<div class="prose">${prose(e.text)}</div>` : ""}
     ${e.args.length ? `<section><h2>Arguments</h2><table>${e.args.map(([n, t, d]) =>
-      `<tr><td class="mono c-field">${esc(n.replace(/\?$/, ""))}${n.endsWith("?") ? ' <span class="opt">optional</span>' : ""}</td><td>${typed(t)}</td><td>${short(d)}</td></tr>`).join("")}</table></section>` : ""}
+      rowOf(esc(n.replace(/\?$/, "")), [typed(t), n.endsWith("?") ? "optional" : ""], short(d))).join("")}</table></section>` : ""}
     ${e.kind === "field" ? fieldBody(e) : ""}
     ${e.props ? props(e) : ""}
     ${!e.props && e.fields?.length ? `<section><h2>Fields</h2><table>${e.fields.map(([n, t, d]) =>
-      `<tr><td class="mono c-field">${e.kind === "event" ? "event." : "."}${esc(n)}</td><td>${BY[t] || TYPES.has(t) ? typed(t) : `<span class="c-dim mono">${esc(t)}</span>`}</td><td>${short(d)}</td></tr>`).join("")}</table></section>` : ""}
+      rowOf((e.kind === "event" ? "event." : ".") + esc(n), [BY[t] || TYPES.has(t) ? typed(t) : `<span class="mono">${esc(t)}</span>`], short(d))).join("")}</table></section>` : ""}
     ${e.methods?.length ? `<section><h2>Methods</h2><table>${e.methods.map(([n, t, d]) =>
-      `<tr data-m="${esc(methodName(n) || "")}"><td class="mono c-field">${esc(n)}</td><td>${t ? typed(t) : ""}</td><td>${short(d)}</td></tr>`).join("")}</table></section>` : ""}
+      rowOf(esc(n), [t ? typed(t) : ""], short(d), ` data-m="${esc(methodName(n) || "")}"`)).join("")}</table></section>` : ""}
     ${e.pages ? `<section><h2>${esc(e.pagesTitle)}</h2><ul class="cols">${linkList(e.pages.split(" "))}</ul></section>` : ""}
     ${e.tree ? `<section><h2>Packets</h2>${tree(e.tree)}</section>` : ""}
     ${e.takenBy ? `<section><h2>Actions that take it</h2><div class="links"><div><ul>${linkList(e.takenBy.split(" "))}</ul></div></div></section>` : ""}

@@ -336,15 +336,16 @@ function I.refresh_player(uuid)
 	J.cmd_refresh(uuid, concat(ids, "\n"), concat(records, RS))
 end
 
-local REFRESH_TAKES = I.takes(0, "player")
+local REFRESH_TAKES = I.takes(0, "player", "players")
+local refresh_one -- the one-target action, below lib.refresh_commands (the doc block must sit right above it)
 --[[doc
 name: refresh_commands{ }
 kind: doing
 group: Commands
 words: update resend tree
-syntax: refresh_commands{ player = player }
+syntax: refresh_commands{ player = player | players = { player, ... } }
 lead: Checks again which script commands the player can see (permission, show, suggest) and sends them.
-arg: player | player | The player.
+arg: player / players | player · list of player | Who: one, or a list (exactly one of the two).
 returns: nothing
 expert: Thread | main thread, like every script
 expert: Cost | 50 µs–2 ms per player, more with many show and suggest functions (guess, not measured)
@@ -355,6 +356,9 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.refresh_commands(a)
+	I.each(a, "refresh_commands{}", "player", "players", { player = true }, refresh_one, 2)
+end
+refresh_one = function(a)
 	if type(a) ~= "table" then error("refresh_commands{} needs { }: refresh_commands{ player = p }", 2) end
 	if I.object_kind(a.player) ~= "player" then
 		error("refresh_commands{}: player must be a player, got " .. I.type_name(a.player), 2)

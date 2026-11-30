@@ -258,8 +258,11 @@ Lua's disagree, loading stops with a message starting `Lullaby bug:`. Nothing lo
 - Dangerous Lua parts (`io`, `os`, `ffi`, `debug`, C modules) and the raw Java door are locked by default and unlocked in the config
   (README lists what each allows). Deliberate power needs an unlock; one script must not break another by accident.
 - Error format: `⚠ Error in <path> on line N` in red (warnings yellow, `Warning`), then gray lines: `via <event> →
-  <calls>`, the Lua message without its `file:line:` prefix, and `N times in 10s` for collapsed repeats. The console
-  gets the same lines without symbols (`->` instead of `→`, no `⚠`), because Windows consoles show them as garbage,
+  <calls>`, the Lua message without its `file:line:` prefix, and `N times in 1s` for collapsed repeats (`error_repeat_seconds`, default 1).
+  Last, in the head's color, what it did: `⇒ Stopped: ...` / `Skipped:` / `Ignored:` / `Goes on:` / `Not saved:` (one
+  word, then what exactly). ErrorReporter's `consequence` reads it from what was running (the via line's first part);
+  a caller that knows better passes it (`J.report`'s 6th value, `I.report` and `I.warn` in core.lua). The console
+  gets the same lines without symbols (`->` instead of `→`, `=>` instead of `⇒`, no `⚠`), because Windows consoles show them as garbage,
   all red (warnings all yellow); console colors go through Paper's component logger, log files stay plain. Details:
   [ErrorReporter.java](src/main/java/io/github/kupfermeister/lullaby/error/ErrorReporter.java).
 - Every text players or the console see has a `// FORMAT:` comment (in Lua `-- FORMAT:`) right above it, so all of

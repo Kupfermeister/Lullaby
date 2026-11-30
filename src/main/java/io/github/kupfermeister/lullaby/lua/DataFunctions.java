@@ -59,6 +59,14 @@ final class DataFunctions {
             engine.entityData().loaded(UUID.fromString(string(L, 1)), string(L, 2));
             return 0;
         });
+        // summon{ data = }: the starting data goes into the new entity at once (uuid text, save tree as wire bytes,
+        // problems). Paper may save an entity whose chunk never fully loaded without any unload event Lullaby hears,
+        // so without this a summoned entity could be written without its data. -> false: the entity isn't loaded.
+        add(lua, "entity_data_write", L -> {
+            L.push(engine.entityData().write(UUID.fromString(string(L, 1)), Wire.read(L.toBuffer(2)), slots::get,
+                    string(L, 3)));
+            return 1;
+        });
     }
 
     /** A saved data read ({loaded, bytes or null}): false, or true and the bytes (nil: nothing saved). */

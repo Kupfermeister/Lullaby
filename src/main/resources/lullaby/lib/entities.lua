@@ -358,6 +358,9 @@ end
 
 -- Puts data's keys into the entity's saved data (other keys stay). copies: deep copies, so a blueprint's table is
 -- never shared by the entities made from it.
+-- copy( ) of the blueprints below (declared here so modify_entity{ entities = } can give each entity its own data)
+local copy
+
 local function merge_data(e, is_player, values, copies, level)
 	local d = I.entity_data(e, is_player, level + 1)
 	for key, value in raw_next, values do d[key] = copies and copies(value) or value end
@@ -378,15 +381,17 @@ local function entity_action(name, a, example)
 	return t
 end
 
+local modify_one -- the one-target action, below lib.modify_entity (the doc block must sit right above lib.modify_entity)
+local MODIFY_KINDS = { entity = true, player = true, client_entity = true, block_part = true }
 --[[doc
 name: modify_entity{ }
 kind: doing
 group: Entities
 words: set change modify adjust health heal hearts kill max absorption yellow golden velocity motion push launch throw knockback name nametag glow outline silent sound gravity float invulnerable god despawn persistent invisible hidden collide push fire burn freeze fall air drown ai brain aware target attack pickup angry left hand food hunger saturation exhaustion xp experience level display text hologram interpolate scale rotate
 sets: entity
-syntax: modify_entity{ entity = entity | player | client_entity | block_part, health = number, velocity = vec3, glowing = boolean, ai = boolean, food = number, display_data = table, ... }
+syntax: modify_entity{ entity = entity | player | client_entity | block_part | entities = { ... }, health = number, velocity = vec3, glowing = boolean, ai = boolean, food = number, display_data = table, ... }
 lead: Changes an entity, an online player or a client_entity. Give the entity and one or more of the fields below: the same names as the fields you read (entity.health, entity.velocity, entity.ai). Every value is checked before anything changes. A field this entity doesn't have (food on a zombie, ai on an item, display_data on a pig) is ignored, so one call can go to entities of every sort; a name no entity has (helth) is an error. Teleporting has its own action: teleport{ }. The same fields go into blueprint{ }, summon{ } and clientside_summon{ }.
-arg: entity | entity · player · client_entity · block_part | What to change. On a client_entity or a block_part (block.parts.pen: an entity register_block{ } shows at a block) only what players see changes anything (ai, target and the like do nothing there; target is ignored). A block_part also takes reset = true: back to how register_block{ } shows it.
+arg: entity / entities | entity · player · client_entity · block_part · list of those | What to change: one, or a list (exactly one of the two; each gets its own copy of data). On a client_entity or a block_part (block.parts.pen: an entity register_block{ } shows at a block) only what players see changes anything (ai, target and the like do nothing there; target is ignored). A block_part also takes reset = true: back to how register_block{ } shows it.
 arg: max_health? | number | Entities with health only. Its highest health (the max_health attribute; vanilla allows 1 to 1024). Health above it drops to it. Changes before health, so both can be given at once.
 arg: health? | number | Entities with health only. Its health, kept between 0 and max_health as vanilla does; 0 kills it. It is no hit: no armor, no knockback, no red flash (hurt{ } will do that). To add some: health = entity.health + 4.
 arg: absorption? | number | Entities with health only. Yellow extra hearts in health points (4 is two hearts), 0 or more; 0 removes them. They stay until hits use them up, as with a golden apple.
@@ -434,7 +439,7 @@ arg: tab_name? | text · text_component · false | Players only. Their name in e
 arg: shown_commands? | list of text · false | Players only. The only commands their game shows, by first word ({ "lobby", "spawn" }; a namespaced one as "minecraft:tp"); false: all again. Hiding is not blocking: see allowed_commands. Kept until they quit (a reload keeps it).
 arg: allowed_commands? | list of text · false | Players only. The only commands they may run, by first word; any other is stopped before it runs and answered with vanilla's own unknown-command error. false: all again. Kept until they quit (a reload keeps it).
 arg: data? | table | Not client_entities. Keys to put into its saved data (entity.data): each key given gets its value, every other key stays. data = { npc = "to_lucky" } is entity.data.npc = "to_lucky". To remove a key: entity.data.key = nil; to start over: entity.data = { }. On a player also while offline, when data is the only field.
-returns: boolean (false if the entity is gone)
+returns: boolean · number (entity = : false if the entity is gone; entities = : how many were changed)
 try: /lullaby run modify_entity{ entity = me, velocity = vec3(0, 1.5, 0), glowing = true }
 example:
   -- throw entity up and towards player
@@ -458,6 +463,11 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.modify_entity(a)
+	if type(a) ~= "table" or a.entities == nil then return modify_one(a) end
+	-- each entity gets its own copy of data (core.lua I.each runs modify_one once per entity)
+	return I.each(a, "modify_entity{}", "entity", "entities", MODIFY_KINDS, function(b) return modify_one(b, copy) end, 2)
+end
+modify_one = function(a, copies)
 	if type(a) == "table" and kind_of[a.entity] == "block_part" then return I.block_part_modify(a) end -- blocks.lua
 	local t = entity_action("modify_entity", a, "modify_entity{ entity = mob, ai = false }")
 	local target = a.target
@@ -484,21 +494,23 @@ function lib.modify_entity(a)
 	-- a client_entity has no saved data: ignored, like any field an entity doesn't have
 	if not ok or kind == "client_entity" then return ok end
 	if kind == "entity" and not e.alive then return false end
-	merge_data(e, kind == "player", data, nil, 2)
+	merge_data(e, kind == "player", data, copies, 2)
 	return true
 end
 
+local teleport_one -- the one-target action, below lib.teleport (the doc block must sit right above lib.teleport)
+-- entity = e or entities = { ... } (core.lua I.each)
 --[[doc
 name: teleport{ }
 kind: doing
 group: Entities
 words: tp move warp location place world travel
-syntax: teleport{ entity = entity | player | client_entity, location = location }   teleport{ entity = player, world = world | text }
+syntax: teleport{ entity = entity | player | client_entity | entities = { ... }, location = location }   teleport{ entity = player, world = world | text }
 lead: Teleports an entity or an online player, as /tp does, also into another world: its fall speed is reset unless it is gliding, and a mob stops walking its path. A client_entity moves on its viewers' screens; a display glides there over its display_data teleport_duration.
-arg: entity | entity · player · client_entity | What to teleport.
+arg: entity / entities | entity · player · client_entity · list of those | What to teleport: one, or a list (exactly one of the two).
 arg: location? | location | Where to, with the direction it then looks (yaw, pitch). Give location or world.
 arg: world? | world · text | Instead of a location: into this world, where its register_world{ } sends players: its forced_spawn, else (a player) where they last were in that world, else the world's spawn.
-returns: boolean (false if the entity is gone or the teleport was refused, for example by another plugin)
+returns: boolean · number (entity = : false if the entity is gone or the teleport was refused, for example by another plugin; entities = : how many were teleported)
 try: /lullaby run teleport{ entity = me, location = location(world("overworld"), vec3(0.5, 64, 0.5), yaw_pitch(90, 0)) }
 example:
   teleport{ entity = player, location = location(world("overworld"), vec3(0.5, 64, 0.5), yaw_pitch(90, 0)) }
@@ -512,6 +524,9 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.teleport(a)
+	return I.each(a, "teleport{}", "entity", "entities", { entity = true, player = true, client_entity = true }, teleport_one, 2)
+end
+teleport_one = function(a)
 	local t = entity_action("teleport", a, "teleport{ entity = player, location = place }")
 	if a.world ~= nil then
 		local w = kind_of[a.world] == "world" and a.world or type(a.world) == "string" and lib.world(a.world) or nil
@@ -530,15 +545,17 @@ function lib.teleport(a)
 	return J.entity_teleport(I.wire(t))
 end
 
+local remove_entity_one -- the one-target action, below lib.remove_entity (the doc block must sit right above lib.remove_entity)
+-- entity = e or entities = { ... } (core.lua I.each)
 --[[doc
 name: remove_entity{ }
 kind: doing
 group: Entities
 words: remove delete despawn kill discard destroy clear hide
-syntax: remove_entity{ entity = entity | client_entity }
+syntax: remove_entity{ entity = entity | client_entity | entities = { ... } }
 lead: Removes an entity from the world, as if it had never been there: no death, no drops, no death event. A client_entity disappears from every viewer's screen. Players can't be removed.
-arg: entity | entity · client_entity | What to remove.
-returns: boolean (false if it was gone already)
+arg: entity / entities | entity · client_entity · list of those | What to remove: one, or a list (exactly one of the two).
+returns: boolean · number (entity = : false if it was gone already; entities = : how many were removed)
 example:
   remove_entity{ entity = zombie }
 expert: Thread | main thread, like every script
@@ -550,6 +567,9 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.remove_entity(a)
+	return I.each(a, "remove_entity{}", "entity", "entities", { entity = true, client_entity = true }, remove_entity_one, 2)
+end
+remove_entity_one = function(a)
 	local t = entity_action("remove_entity", a, "remove_entity{ entity = e }")
 	-- FORMAT: remove_entity{} of a player
 	if kind_of[a.entity] == "player" then error("remove_entity{}: players can't be removed", 2) end
@@ -575,7 +595,7 @@ end
 
 -- A copy that can't change the original: plain tables and components are copied deeply, item stacks copied; values
 -- (vec3, quaternion, block_state, ...) can't change anyway and stay as they are.
-local function copy(v)
+copy = function(v)
 	if type(v) ~= "table" then return v end
 	local meta = meta_of(v)
 	local kind = meta and I.kind_by_meta[meta]
@@ -747,7 +767,10 @@ function lib.summon(a)
 	if data ~= nil then check_data("summon{}", data, 2) end
 	local e = I.from_java(J.entity_summon(I.wire(I.entity_values(t))))
 	-- after the spawn events (their handlers may have put data in already: it stays unless data names the key)
-	if e ~= nil and data ~= nil and e.alive then merge_data(e, false, data, copy, 2) end
+	if e ~= nil and data ~= nil and e.alive then
+		merge_data(e, false, data, copy, 2)
+		I.entity_data_write_now(e.uuid) -- into the entity at once (data.lua says why)
+	end
 	return e
 end
 
@@ -1033,6 +1056,7 @@ end
 TEXTURE.__tostring = function(t) return texture_text[t] end -- the base64 text, as vanilla and Mojang write it
 TEXTURE.__eq = function(a, b) return texture_text[a] == texture_text[b] end
 I.TEXTURE_META = TEXTURE
+I.add_string_field(TEXTURE) -- t.string (core.lua)
 I.kind_of_texture = function(v) return meta_of(v) == TEXTURE end
 I.wire_swap = I.wire_swap or {}
 I.wire_swap[TEXTURE] = function(t) return texture_text[t] end -- on the wire a texture is its base64 text
@@ -1215,21 +1239,23 @@ function I.from_java(kind, a, b, c, d, f, g, h, i)
 	return nil
 end
 
+local add_effect_one -- the one-target action, below lib.add_effect (the doc block must sit right above lib.add_effect)
+-- entity = e or entities = { ... } (core.lua I.each)
 --[[doc
 name: add_effect{ }
 kind: doing
 group: Entities
 words: potion effect give buff speed strength poison regeneration invisibility
-syntax: add_effect{ entity = entity | player, effect = text, amplifier = number, duration = seconds, ambient = boolean, particles = boolean, icon = boolean } → boolean
+syntax: add_effect{ entity = entity | player | entities = { ... }, effect = text, amplifier = number, duration = seconds, ambient = boolean, particles = boolean, icon = boolean } → boolean
 lead: Gives an entity a potion effect, as /effect give, with every setting vanilla's effects have. A stronger effect of the same kind already there stays (as in vanilla).
-arg: entity | entity · player | Who gets it (entities with health only).
+arg: entity / entities | entity · player · list of those | Who gets it (entities with health only): one, or a list (exactly one of the two).
 arg: effect | text | The effect's id: "speed", "minecraft:poison", ...
 arg: amplifier? | number | The level minus 1, as /effect: 0 is Speed I (default), 1 Speed II, up to 255.
 arg: duration? | number | Seconds (2.5 works; 20 ticks a second). math.huge: forever. Default 30, as /effect.
 arg: ambient? | boolean | true: fainter particles, as from a beacon. Default false.
 arg: particles? | boolean | false: no particles. Default true.
 arg: icon? | boolean | false: no icon in the top right. Default true.
-returns: boolean (false if the entity is gone, has no health, is immune, or has a stronger one)
+returns: boolean · number (entity = : false if the entity is gone, has no health, is immune, or has a stronger one; entities = : how many got it)
 try: /lullaby run add_effect{ entity = me, effect = "speed", amplifier = 1, duration = 10 }
 example: add_effect{
       entity = p,
@@ -1247,19 +1273,24 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.add_effect(a)
+	return I.each(a, "add_effect{}", "entity", "entities", { entity = true, player = true }, add_effect_one, 2)
+end
+add_effect_one = function(a)
 	return J.effect_add(I.wire(entity_action("add_effect", a, "add_effect{ entity = p, effect = \"speed\" }")))
 end
 
+local clear_effect_one -- the one-target action, below lib.clear_effect (the doc block must sit right above lib.clear_effect)
+-- entity = e or entities = { ... } (core.lua I.each)
 --[[doc
 name: clear_effect{ }
 kind: doing
 group: Entities
 words: potion effect remove clear milk cure
-syntax: clear_effect{ entity = entity | player, effect = text } → boolean
+syntax: clear_effect{ entity = entity | player | entities = { ... }, effect = text } → boolean
 lead: Takes a potion effect away, as /effect clear. Without effect every effect goes.
-arg: entity | entity · player | From whom.
+arg: entity / entities | entity · player · list of those | From whom: one, or a list (exactly one of the two).
 arg: effect? | text | The effect's id ("poison"); missing: all of them.
-returns: boolean (false if there was nothing to take)
+returns: boolean · number (entity = : false if there was nothing to take; entities = : how many lost one)
 try: /lullaby run clear_effect{ entity = me }
 expert: Thread | main thread, like every script
 expert: Cost | 3–15 µs (guess, not measured)
@@ -1270,6 +1301,9 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.clear_effect(a)
+	return I.each(a, "clear_effect{}", "entity", "entities", { entity = true, player = true }, clear_effect_one, 2)
+end
+clear_effect_one = function(a)
 	return J.effect_clear(I.wire(entity_action("clear_effect", a, "clear_effect{ entity = p, effect = \"poison\" }")))
 end
 

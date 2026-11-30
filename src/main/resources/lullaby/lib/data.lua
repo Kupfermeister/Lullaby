@@ -598,6 +598,16 @@ function I.entity_data_tree(uuid, name)
 	return I.wire(tree), found
 end
 
+-- summon{ data = } (entities.lua): the table goes into the new entity now, not only at its next unload or save. Paper
+-- saves the entities of a chunk that never fully loaded without an unload event (nms/EntityData.java), and a placed
+-- entity of register_world{ } is often made in such a chunk while the server starts: without this it lost its data.
+function I.entity_data_write_now(uuid)
+	local t = entity_tables[uuid]
+	if t == nil then return end
+	local tree, found = save_tree(t, entity_data_name({ uuid = uuid }, false))
+	J.entity_data_write(uuid, I.wire(tree), found)
+end
+
 -- Java calls this when the table's home is gone: the table is locked, the next entity.data reads again.
 function I.entity_data_gone(uuid, name, reason)
 	local t = entity_tables[uuid]
@@ -717,6 +727,7 @@ local SERVER_META = {
 	__tostring = function() return "server" end,
 	__metatable = false,
 }
+I.add_string_field(SERVER_META) -- server.string (core.lua)
 lib.server = setmetatable({}, SERVER_META)
 kind_of[lib.server] = "server"
 

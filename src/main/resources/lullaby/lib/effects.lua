@@ -41,17 +41,19 @@ end
 -- Actions
 -- ---------------------------------------------------------------------------------------------------------------
 
-local MESSAGE_TAKES = I.takes(0, "player", "text")
+local MESSAGE_TAKES = I.takes(0, "player", "players", "text")
+local message_one -- the one-target action, below lib.message (the doc block must sit right above lib.message)
+-- player = p or players = { ... } (core.lua I.each)
 --[[doc
 name: message{ }
 kind: doing
 group: Text
 words: chat send tell tellraw
-syntax: message{ player = player, text = text | text_component }
+syntax: message{ player = player | players = { player, ... }, text = text | text_component }
 lead: Sends a chat message. Plain text is literal, like /tellraw.
-arg: player | player | Who gets it.
+arg: player / players | player · list of player | Who gets it. Exactly one of the two.
 arg: text | text · text_component · table | The message: text is literal (as /tellraw "Hi"), a table is read as text_component{ } reads it.
-returns: boolean (false if the player is offline)
+returns: boolean · number (player = : false if the player is offline; players = : how many got it, offline players are skipped)
 try: /lullaby run message{ player = me, text = text_component{ text = "Hello from Lullaby!", color = "gold" } }
 expert: Thread | main thread, like every script
 expert: Cost | text 3–15 µs, a text_component 10–60 µs (guess, not measured)
@@ -62,6 +64,9 @@ expert: Time limit | checked: it calls into the game, so a script over script_ti
 status: unconfirmed
 ]]
 function lib.message(a)
+	return I.each(a, "message{}", "player", "players", { player = true }, message_one, 2)
+end
+message_one = function(a)
 	if type(a) ~= "table" then error("message{} needs { }: message{ player = p, text = \"...\" }", 2) end
 	if kind_of[a.player] ~= "player" then error("message{}: player must be a player, got " .. I.type_name(a.player), 2) end
 	local text = a.text

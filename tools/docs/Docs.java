@@ -884,8 +884,9 @@ public final class Docs {
                 for (String n : a[0].replace("?", "").split("/")) {
                     String name = n.trim();
                     // the argument that names the object itself: by name (modify_entity{ entity = }) or as the first
-                    // value (modify_world{ "arena", ... })
-                    if (name.equals(object) || name.equals("1")) continue;
+                    // value (modify_world{ "arena", ... }), or a list of them (modify_entity{ entities = }, core.lua I.each)
+                    String plural = object.endsWith("y") ? object.substring(0, object.length() - 1) + "ies" : object + "s";
+                    if (name.equals(object) || name.equals(plural) || name.equals("1")) continue;
                     if (o.fields().stream().noneMatch(fl -> fl[0].equals(name))) {
                         bad.add(e.f().get("src") + "  " + e.id() + ": argument " + name + " is no field of " + object
                                 + " (sets: " + object + ")");

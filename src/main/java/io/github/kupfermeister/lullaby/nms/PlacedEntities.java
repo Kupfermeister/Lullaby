@@ -16,6 +16,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
@@ -33,8 +34,11 @@ import org.bukkit.plugin.Plugin;
  * chunk's entities loading), it is removed. So a copy saved in a far chunk in an earlier cycle is removed the moment
  * that chunk loads again, without loading or scanning anything else.
  *
- * <p><b>Making them.</b> A spot is made when its chunk's entities are loaded (never loads a chunk): checked at the tick
- * after a new load, after its world loads and after its chunk's entities load. "Made this cycle" is set before the
+ * <p><b>Making them.</b> A spot is made when its chunk is fully loaded with its entities (never loads a chunk): checked
+ * at the tick after a new load, after its world loads, after its chunk's entities load and after the chunk itself loads
+ * (either can come last). Not earlier: Paper saves the entities of a chunk that never fully loaded without firing
+ * EntitiesUnloadEvent, so Lullaby couldn't put entity.data in first (while the server starts, chunks near a world's
+ * spawn often load only that far and unload again). "Made this cycle" is set before the
  * spawn, so a refused spawn or an error is not tried again until the next cycle.
  *
  * <p>Listeners exist only while some register_world{ } has entities. Lives as long as the plugin (WorldRules). Main
@@ -109,6 +113,11 @@ public final class PlacedEntities {
             String world = Nms.worldIdOf(load.getWorld());
             if (hasSpotIn(world, load.getChunk().getX(), load.getChunk().getZ())) due.add(world);
         }, plugin);
+        pm.registerEvent(ChunkLoadEvent.class, listener, EventPriority.MONITOR, (x, e) -> {
+            if (!(e instanceof ChunkLoadEvent load)) return;
+            String world = Nms.worldIdOf(load.getWorld());
+            if (hasSpotIn(world, load.getChunk().getX(), load.getChunk().getZ())) due.add(world);
+        }, plugin);
         pm.registerEvent(WorldLoadEvent.class, listener, EventPriority.MONITOR, (x, e) -> {
             if (e instanceof WorldLoadEvent load) due.add(Nms.worldIdOf(load.getWorld()));
         }, plugin);
@@ -148,7 +157,8 @@ public final class PlacedEntities {
             if (level == null) continue;
             for (Spot s : r.entities()) {
                 String key = world + "\t" + s.name();
-                if (made.contains(key) || !level.areEntitiesLoaded(ChunkPos.pack(s.chunkX(), s.chunkZ()))) continue;
+                if (made.contains(key) || level.getChunkSource().getChunkNow(s.chunkX(), s.chunkZ()) == null
+                        || !level.areEntitiesLoaded(ChunkPos.pack(s.chunkX(), s.chunkZ()))) continue;
                 made.add(key);
                 spawner.spawn(world, s.name());
             }

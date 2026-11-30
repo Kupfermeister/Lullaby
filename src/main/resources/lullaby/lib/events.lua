@@ -262,7 +262,9 @@ local function flush(e, l)
 			if l.kind == "after" then ok, err = false, "after events can't be changed (e." .. field .. " was changed)"
 			else ok, err = pcall(apply, slot, hold.number, hold.value) end
 			if not ok then
-				I.report("error", NO_FRAMES, 0, hold.line .. ": " .. tostring(err):gsub("^[^\n]-:%d+: ", "", 1), l.origin)
+				-- FORMAT: the consequence (⇒) line of a list or snapshot change that couldn't go into the event
+				I.report("error", NO_FRAMES, 0, hold.line .. ": " .. (tostring(err):gsub("^[^\n]-:%d+: ", "", 1)), l.origin,
+					"Not applied: e." .. field .. " stays as it was; the event goes on")
 			end
 		end
 	end
@@ -305,7 +307,8 @@ local EVENT_META = {
 		if not slot then ended(e, field) end
 		if l.kind == "after" then error("after events can't be changed (e." .. tostring(field) .. ")", 2) end
 		if over[e] then
-			I.warn("the event is already over, changing e." .. tostring(field) .. " after a wait does nothing", 2)
+			I.warn("the event is already over, changing e." .. tostring(field) .. " after a wait does nothing", 2,
+				"Ignored: the change is dropped, the handler goes on") -- FORMAT: consequence
 			return
 		end
 		local number = l.fields[field]
@@ -384,7 +387,7 @@ end
 function I.fire_load(scripts, errors, ms, cause, uuid)
 	local fields = { scripts = scripts, errors = errors, ms = ms, cause = cause,
 		player = uuid and I.player_by_uuid(uuid) or nil }
-	local e = setmetatable({}, {
+	local e = setmetatable({}, I.add_string_field({ -- e.string (core.lua)
 		__index = function(_, field)
 			local value = fields[field]
 			if value == nil and field ~= "player" then I.no_field("load", field, "scripts, errors, ms, cause, player", 2) end
@@ -393,7 +396,7 @@ function I.fire_load(scripts, errors, ms, cause, uuid)
 		__newindex = function(_, field) error("the load event can't be changed (e." .. tostring(field) .. ")", 2) end,
 		__tostring = function() return "load" end,
 		__metatable = false,
-	})
+	}))
 	I.kind_of[e] = "event"
 	for _, kind in ipairs({ "on", "after" }) do
 		local list = handlers["load|" .. kind .. "|" .. (kind == "on" and "normal" or "monitor")]
@@ -488,7 +491,8 @@ local INPUT_META = {
 		end
 		if input_after[e] then error("after events can't be changed (e.cancelled)", 2) end
 		if over[e] then
-			I.warn("the event is already over, changing e.cancelled after a wait does nothing", 2)
+			I.warn("the event is already over, changing e.cancelled after a wait does nothing", 2,
+				"Ignored: the change is dropped, the handler goes on") -- FORMAT: consequence
 			return
 		end
 		-- FORMAT: e.cancelled set to something that isn't true or false

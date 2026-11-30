@@ -241,6 +241,7 @@ local TASK_META = {
 	__tostring = function() return "task" end, -- FORMAT
 	__metatable = false,
 }
+I.add_string_field(TASK_META) -- t.string (core.lua)
 
 -- "Same function" for ids means the same place in the code, so a function written inside an event handler (a new
 -- function value on every event) still counts as the same.
@@ -341,7 +342,8 @@ status: unconfirmed
 function lib.wait(duration)
 	local co = co_running()
 	if (in_final[co or I.MAIN] or 0) > 0 then
-		I.warn("wait inside final is ignored (final always finishes at once)", 2)
+		I.warn("wait inside final is ignored (final always finishes at once)", 2,
+			"Ignored: the final goes on at once") -- FORMAT: consequence
 		return
 	end
 	local task = co and co_task[co]

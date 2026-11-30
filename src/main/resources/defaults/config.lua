@@ -25,7 +25,7 @@ return {
   },
 
   -- The same error repeating within this many seconds is counted instead of shown again.
-  error_repeat_seconds = 10,
+  error_repeat_seconds = 1,
 
   -- Errors Lullaby itself catches and drops on purpose (a connection closed in between, a fallback). They are always
   -- counted: /lullaby silent lists them. true: also write them into the console (the first of each place with its

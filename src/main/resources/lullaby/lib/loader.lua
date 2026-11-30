@@ -53,8 +53,9 @@ function load_file(path)
 	local source = J.read_script(path)
 	local chunk, err = loadstring(source, "@scripts/" .. path)
 	if not chunk then -- a syntax error: the whole file is skipped
+		-- FORMAT: the consequence (⇒) line of a syntax error
 		J.report("error", "scripts/" .. path, tonumber(err:match(":(%d+): ")) or -1, "loading",
-			(err:gsub("^[^\n]-:%d+: ", "", 1)))
+			(err:gsub("^[^\n]-:%d+: ", "", 1)), "Skipped: the whole file didn't load (no line of it ran)")
 		file.done = true
 		return nil
 	end
@@ -72,6 +73,7 @@ end
 
 -- Called by Java: loads every script, returns how many loaded.
 function I.load_all()
+	I.add_string_fields() -- x.string on every kind (core.lua), now that every library file made its kinds
 	local order = {}
 	for path in J.list_scripts():gmatch("[^\n]+") do
 		exists[path] = true

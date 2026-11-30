@@ -14,7 +14,8 @@ import net.kyori.adventure.text.logger.slf4j.ComponentLogger;
  * ⚠ Error in scripts/lobby/join.lua on line 12                      red (a warning: yellow, "Warning")
  *   via PlayerJoinEvent (on) → greet                                gray
  *   the Lua error message                                           gray
- *   37 times in 10s                                                 gray, only in a repeat summary
+ *   37 times in 1s                                                  gray, only in a repeat summary
+ *   ⇒ Stopped: the rest of this handler didn't run; the event goes on  red (a warning: yellow): what it did
  * </pre>
  * The console gets the same lines without symbols ("->" instead of "→", no "⚠"), because many consoles (Windows'
  * default code page) show them as garbage like "ÔÜá", and all of it red (a warning: all yellow). The head names no
@@ -22,27 +23,62 @@ import net.kyori.adventure.text.logger.slf4j.ComponentLogger;
  * in that color in chat and console.
  * The same error (kind, file, line, message) repeating within the window is only counted; when the window ends, one
  * summary with the count is shown. The Lua library finds file, line, function and "via" (see core.lua); this class
- * only formats and sends. Main thread only.
+ * formats and sends, and says what the error did (the ⇒ line, jft 2026-11-30): {@link #consequence} reads it from the
+ * via line (what was running), unless the caller names it. Main thread only.
  */
 public final class ErrorReporter {
 
     private record Key(String kind, String file, int line, String message) {
     }
 
+    /**
+     * What an error or warning did, for the ⇒ line: read from what was running (the via line's first part), so every
+     * report gets one without each caller writing it. A caller that knows better names it (Lua: J.report's 6th value).
+     * One word first (Stopped, Skipped, Ignored, Not saved, ...), then what exactly.
+     */
+    static String consequence(String kind, String file, String via) {
+        String origin = via.split(" → ", 2)[0];
+        String shortFile = file.isEmpty() ? "the file" : file.substring(file.lastIndexOf('/') + 1);
+        // FORMAT: the consequence (⇒) line of a warning
+        if (kind.equals("warning")) {
+            if (origin.startsWith("saving ")) return "Not saved now: it stays as it is in memory";
+            if (origin.equals("register_world{}") || origin.equals("register_block{}")) return "Only this part is ignored: the rest is registered";
+            return "Goes on: nothing stopped, but this may not do what you meant";
+        }
+        // FORMAT: the consequence (⇒) line of an error
+        if (origin.equals("loading")) return "Stopped: " + shortFile + " loaded only up to this line (this line and the rest didn't run)";
+        if (origin.startsWith("loading ")) return "Left out: " + origin.substring(8) + " loads without this, and isn't saved over until it loads cleanly";
+        if (origin.startsWith("saving ")) return "Not saved: this part is left out of the save";
+        if (origin.equals("register_world{}")) return "Skipped: this world isn't registered (fix it and /lullaby reload)";
+        if (origin.equals("register_block{}")) return "Skipped: this block isn't registered (fix it and /lullaby reload)";
+        if (origin.equals("register_entity{}")) return "Off: this entity's brain stays off until the next reload";
+        if (origin.startsWith("show (")) return "Hidden: the player doesn't see this command part";
+        if (origin.startsWith("suggest (")) return "Skipped: no suggestions from this suggest function";
+        if (origin.startsWith("final of ")) return "Stopped: the rest of this final didn't run";
+        if (origin.startsWith("register_world{} mining_speed")) return "Skipped: this block doesn't break (mining speed 0)";
+        if (origin.startsWith("/lullaby run")) return "Stopped: the rest of this /lullaby run didn't run";
+        if (origin.startsWith("/")) return "Stopped: the rest of this command didn't run";
+        if (origin.endsWith("(on)") || origin.endsWith("(after)")) return "Stopped: the rest of this handler didn't run; the event goes on";
+        if (origin.startsWith("run{} at") || origin.startsWith("register_world{} ")) return "Stopped: this task ended here (its final, if it has one, still runs)";
+        return "Stopped: the rest of this code didn't run";
+    }
+
     private static final class Window {
         final long until;
         final String via;
+        final String consequence;
         int repeats;
 
-        Window(long until, String via) {
+        Window(long until, String via, String consequence) {
             this.until = until;
             this.via = via;
+            this.consequence = consequence;
         }
     }
 
     private final ComponentLogger logger;
     private final Map<Key, Window> windows = new LinkedHashMap<>();
-    private long windowNanos = 10_000_000_000L;
+    private long windowNanos = 1_000_000_000L;
     private int errors; // errors since the last resetCount (shown in the reload summary)
 
     public ErrorReporter(ComponentLogger logger) {
@@ -63,6 +99,12 @@ public final class ErrorReporter {
 
     /** kind: "error" or "warning"; file "" and line -1 when unknown; via may be "". */
     public void report(String kind, String file, int line, String via, String message) {
+        report(kind, file, line, via, message, null);
+    }
+
+    /** The same, naming what it did ({@code consequence}; null or "": read from via, see {@link #consequence}). */
+    public void report(String kind, String file, int line, String via, String message, String consequence) {
+        if (consequence == null || consequence.isEmpty()) consequence = consequence(kind, file, via);
         if (kind.equals("error")) errors++;
         Key key = new Key(kind, file, line, message);
         long now = System.nanoTime();
@@ -71,8 +113,8 @@ public final class ErrorReporter {
             window.repeats++;
             return;
         }
-        show(key, via, 0);
-        windows.put(key, new Window(now + windowNanos, via));
+        show(key, via, consequence, 0);
+        windows.put(key, new Window(now + windowNanos, via, consequence));
     }
 
     /** Called every tick: shows the summary of each window that ended with repeats. */
@@ -84,12 +126,12 @@ public final class ErrorReporter {
             Map.Entry<Key, Window> entry = it.next();
             Window window = entry.getValue();
             if (now < window.until) continue;
-            if (window.repeats > 0) show(entry.getKey(), window.via, window.repeats);
+            if (window.repeats > 0) show(entry.getKey(), window.via, window.consequence, window.repeats);
             it.remove();
         }
     }
 
-    private void show(Key key, String via, int repeats) {
+    private void show(Key key, String via, String consequence, int repeats) {
         boolean warning = key.kind().equals("warning");
         // FORMAT: script error and warning format; console without symbols, see the class comment.
         StringBuilder head = new StringBuilder(warning ? "Warning" : "Error");
@@ -103,9 +145,11 @@ public final class ErrorReporter {
         if (repeats > 0) details.append("\n  ").append(repeats).append(repeats == 1 ? " time in " : " times in ").append(Math.round(windowNanos / 1e9)).append('s');
 
         NamedTextColor color = warning ? NamedTextColor.YELLOW : NamedTextColor.RED;
-        Nms.sendToOps(Component.text("⚠ " + head, color).append(colored(details.toString(), NamedTextColor.GRAY)));
+        Nms.sendToOps(Component.text("⚠ " + head, color).append(colored(details.toString(), NamedTextColor.GRAY))
+                .append(Component.text("\n  ⇒ " + consequence, color)));
 
-        Component console = Component.text(head.toString(), color).append(colored(details.toString().replace("→", "->"), color));
+        Component console = Component.text(head.toString(), color).append(colored(details.toString().replace("→", "->")
+                + "\n  => " + consequence, color));
         if (warning) logger.warn(console);
         else logger.error(console);
     }

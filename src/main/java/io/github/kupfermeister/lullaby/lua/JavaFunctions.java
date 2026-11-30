@@ -47,7 +47,9 @@ final class JavaFunctions {
             return 0;
         });
         addFree(lua, "report", L -> {
-            engine.errors().report(string(L, 1), string(L, 2), (int) L.toInteger(3), string(L, 4), string(L, 5));
+            // kind, file, line, via, message, and optionally what it did (nil: ErrorReporter reads it from via)
+            engine.errors().report(string(L, 1), string(L, 2), (int) L.toInteger(3), string(L, 4), string(L, 5),
+                    L.getTop() >= 6 && !L.isNil(6) ? string(L, 6) : null);
             return 0;
         });
         // A library pcall that drops an error on purpose (I.silent in core.lua): place, message.

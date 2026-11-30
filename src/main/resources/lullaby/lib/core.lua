@@ -60,8 +60,9 @@ end
 
 -- Sends an error or warning to Java (ErrorReporter.java formats, collapses repeats, shows console + ops).
 -- kind: "error" or "warning"; co/level: where to look for the script line; origin: what started the code
--- (e.g. "PlayerJoinEvent (on)"), shown first in the "via" line.
-function I.report(kind, co, level, message, origin)
+-- (e.g. "PlayerJoinEvent (on)"), shown first in the "via" line. consequence: what it did (the ⇒ line), nil: Java reads
+-- it from origin (ErrorReporter.consequence).
+function I.report(kind, co, level, message, origin, consequence)
 	message = tostring(message)
 	local frames = script_frames(co, level)
 	local file, line = "", -1
@@ -81,7 +82,7 @@ function I.report(kind, co, level, message, origin)
 		if name then via[#via + 1] = name end
 	end
 	message = message:gsub("^[^\n]-:%d+: ", "", 1) -- cut Lua's own "file:line: " prefix
-	J.report(kind, file, line, concat(via, " → "), message)
+	J.report(kind, file, line, concat(via, " → "), message, consequence)
 end
 
 -- The script line `level` levels up as file, line, via (what I.report sends), for a warning Java gives later
@@ -103,9 +104,10 @@ function I.script_place(level)
 	return file, line, concat(via, " → ")
 end
 
--- A yellow warning about the script line `level` levels up (2 = the caller of the library function).
-function I.warn(message, level)
-	I.report("warning", nil, level + 1, message, I.current_origin())
+-- A yellow warning about the script line `level` levels up (2 = the caller of the library function). consequence:
+-- what it did (the ⇒ line), nil: "Goes on" (ErrorReporter.consequence).
+function I.warn(message, level, consequence)
+	I.report("warning", nil, level + 1, message, I.current_origin(), consequence)
 end
 
 -- A pcall of the library that drops its error on purpose (a fallback) hands it here, so /lullaby silent lists it
@@ -113,6 +115,50 @@ end
 function I.silent(message)
 	local info = debug_getinfo(2, "Sl")
 	J.silent_error((info.short_src:match("[^/]+$") or "?") .. ":" .. info.currentline, tostring(message))
+end
+
+-- One or many (jft 2026-11-30): an action that takes `one = x` (player = p, entity = e) also takes `many = { x, ... }`
+-- (players = , entities = ), exactly one of the two. With `one`: f(a) as it is, its result unchanged. With `many`:
+-- every entry is checked first (a plain list, each of a kind in `kinds`, a set like { player = true }), so a wrong
+-- entry changes nothing; then f runs once per entry with a copy of a whose `one` is that entry, and the result is how
+-- many entries gave true (a number). Errors of f find the script line on the stack (I.report), so they still point
+-- at the script. `what`: "message{}"; level: where the caller's errors point (2 = the script calling the action).
+function I.each(a, what, one, many, kinds, f, level)
+	if type(a) ~= "table" or a[many] == nil then return f(a) end
+	local list = a[many]
+	-- FORMAT: both one and many given (entity = and entities = )
+	if a[one] ~= nil then error(what .. ": give " .. one .. " = or " .. many .. " = { ... } (one of them)", level + 1) end
+	if type(list) ~= "table" or I.debug_getmetatable(list) ~= nil then
+		-- FORMAT: many is not a list
+		error(what .. ": " .. many .. " must be a list, got " .. I.type_name(list), level + 1)
+	end
+	local n = 0
+	for key in next, list do
+		n = n + 1
+		-- FORMAT: many is not a plain list
+		if type(key) ~= "number" or key < 1 or key ~= math.floor(key) then
+			error(what .. ": " .. many .. " must be a list (no other keys), found key " .. tostring(key), level + 1)
+		end
+	end
+	for i = 1, n do
+		local x = list[i]
+		-- FORMAT: a list entry of the wrong kind (nil: a hole in the list)
+		if not kinds[I.object_kind(x) or ""] then
+			local names = {}
+			for k in pairs(kinds) do names[#names + 1] = k end
+			table.sort(names)
+			error(what .. ": " .. many .. "[" .. i .. "] must be " .. concat(names, " or ") .. ", got " .. I.type_name(x),
+				level + 1)
+		end
+	end
+	local b = {}
+	for key, value in next, a do if key ~= many then b[key] = value end end
+	local count = 0
+	for i = 1, n do
+		b[one] = list[i]
+		if f(b) == true then count = count + 1 end
+	end
+	return count
 end
 
 -- Calls f(...) and reports an error instead of raising it. Returns ok, result.
@@ -197,6 +243,33 @@ I.value_fields = {} -- value type name -> its field names in order (values.lua v
 I.text_forms = {}
 local debug_getmetatable = debug.getmetatable
 I.debug_getmetatable = debug_getmetatable
+
+-- .string (jft 2026-11-30, back next to tostring): every Lullaby value and object reads x.string as tostring(x). Added
+-- to a metatable's __index once: before the old __index, which errors on names it doesn't have (I.no_field).
+-- I.add_string_fields (loader.lua, before the scripts) gives it to every kind in kind_by_meta and object_meta; a file
+-- with a kind in neither (a task, the server, a texture, an inventory, the load event) calls I.add_string_field itself.
+local has_string_field = setmetatable({}, { __mode = "k" })
+function I.add_string_field(meta)
+	if has_string_field[meta] then return meta end
+	has_string_field[meta] = true
+	local old = meta.__index
+	if type(old) == "function" then
+		meta.__index = function(v, key)
+			if key == "string" then return lib.tostring(v) end
+			return old(v, key)
+		end
+	else
+		meta.__index = function(v, key)
+			if key == "string" then return lib.tostring(v) end
+			if old ~= nil then return old[key] end
+		end
+	end
+	return meta
+end
+function I.add_string_fields()
+	for meta in pairs(I.kind_by_meta) do I.add_string_field(meta) end
+	for _, meta in pairs(I.object_meta) do I.add_string_field(meta) end
+end
 
 -- type_of(x): the Lullaby type name of any value: "player", "vec3", "event", "number", "string", ...
 --[[doc
@@ -296,7 +369,7 @@ local DEFAULTS = {
 	long_wait_warning = true,
 	file_safety = true,
 	file_whitelist = { "plugins/lullaby" },
-	error_repeat_seconds = 10,
+	error_repeat_seconds = 1,
 	particle_limit = 100000,
 	clientside_entity_limit = 1000000,
 	script_time_limit = 5,
@@ -484,7 +557,7 @@ kind: reading
 group: Lua
 words: text string convert form uuid
 syntax: tostring( value )
-lead: Any value as text. A Lullaby object gives the text its maker reads back: tostring(p) is the player's UUID and player(tostring(p)) gives the player again; a vec3 "1 64 -3", a location "0.5 64 0.5 90 0 minecraft:overworld", a world its id, a block_state and an item_stack vanilla's text (an item adds its count unless 1), a text_component vanilla's JSON (text_component{ raw = } reads it). Numbers are exact (tostring(0.1 + 0.2) is "0.30000000000000004"). Objects without such a text (block, chunk, task, ...) give a short description.
+lead: Any value as text. A Lullaby object gives the text its maker reads back: tostring(p) is the player's UUID and player(tostring(p)) gives the player again; a vec3 "1 64 -3", a location "0.5 64 0.5 90 0 minecraft:overworld", a world its id, a block_state and an item_stack vanilla's text (an item adds its count unless 1), a text_component vanilla's JSON (text_component{ raw = } reads it). Numbers are exact (tostring(0.1 + 0.2) is "0.30000000000000004"). Objects without such a text (block, chunk, task, ...) give a short description. Every Lullaby value and object also has the field .string, the same text: p.string == tostring(p), "at " .. p.location.string.
 arg: value | any | Anything.
 returns: text
 example: local saved = tostring(p.location)
@@ -560,7 +633,7 @@ function I.setup()
 	I.config = read_config()
 	-- The exact error text of a script stopped by the time limit (Watchdog.java), so the pcall guards know it.
 	I.TIME_UP = J.set_time_limit(I.config.script_time_limit or 0)
-	J.set_error_window(tonumber(I.config.error_repeat_seconds) or 10)
+	J.set_error_window(tonumber(I.config.error_repeat_seconds) or 1)
 	I.data_setup(I.config) -- data.lua
 	I.blocks_setup(I.config)
 	local hardness = I.config.custom_hardness

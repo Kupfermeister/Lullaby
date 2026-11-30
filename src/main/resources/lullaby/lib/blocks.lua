@@ -588,36 +588,58 @@ local CHUNK_META = {
 }
 I.object_meta.chunk = CHUNK_META
 
-local MODIFY_CHUNK_TAKES = I.takes(0, "chunk", "force_loaded")
+local MODIFY_CHUNK_TAKES = I.takes(0, "chunk", "force_loaded", "loaded")
 
 --[[doc
 name: modify_chunk{ }
 kind: doing
 group: Worlds
-words: forceload force load keep loaded chunk
+words: forceload force load keep loaded chunk unload read far away without ticking hold
 sets: chunk
-syntax: modify_chunk{ chunk = chunk, force_loaded = true }
-lead: Changes a chunk. force_loaded = true keeps it loaded (and loads it now), as /forceload add; false lets it unload again.
+syntax: modify_chunk{ chunk = chunk, loaded = true }   modify_chunk{ chunk = chunk, force_loaded = true }
+lead: Changes a chunk. loaded = true loads it and keeps it loaded without it ticking: nothing in it moves, grows or runs (no mobs, crops, redstone or fire), it is just there to read and change. It never generates a chunk: one that was never generated stays as it is, and the answer is false. loaded = false lets it go again. force_loaded = true is vanilla's /forceload instead: the chunk ticks as if a player stood there, and it stays forced after a restart.
 arg: chunk | chunk | Which chunk.
-arg: force_loaded | boolean | Keep it loaded or not.
-returns: boolean (false if its world isn't loaded)
+arg: loaded? | boolean | true: load it now (waits until it is loaded, so only inside a task) and keep it loaded without ticking; false: let it go. Lullaby lets go of every chunk at a reload and a stop.
+arg: force_loaded? | boolean | Vanilla's /forceload: keep it loaded and ticking (true) or not (false). Saved with the world.
+returns: boolean (false if its world isn't loaded, or loaded = true on a chunk that was never generated)
+example: run{ function()
+      local c = chunk(world("overworld"), chunk_pos(200, 200))
+      if modify_chunk{ chunk = c, loaded = true } then
+          print(location(world("overworld"), vec3(3200, 64, 3200)).block.state)
+          modify_chunk{ chunk = c, loaded = false }
+      end
+  end }
 try: /lullaby run modify_chunk{ chunk = me.chunk, force_loaded = true } print(me.chunk.force_loaded)
-expert: Thread | main thread, like every script
-expert: Cost | 1–10 µs; loading the chunk (true) can take milliseconds (guess, not measured)
-expert: Under the hood | vanilla's ServerLevel.setChunkForced, as /forceload; saved with the world
-expert: Can fail | not a chunk, force_loaded missing or not true/false
-expert: Reload | the chunk stays as it is
-expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error
+expert: Thread | main thread, like every script; the chunk loads on Paper's chunk threads
+expert: Cost | 1–10 µs; loaded = true on an unloaded chunk reads it from the disk in the background (about 0.2–1 ms of background time, the answer a tick or a few later); force_loaded = true can take milliseconds on the main thread (guess, not measured)
+expert: Under the hood | loaded: Paper's chunk loader with generation off, then Lullaby's own ticket that only loads (vanilla's FLAG_LOADING, no FLAG_SIMULATION, FULL level; nms/ChunkLoads.java); force_loaded: vanilla's ServerLevel.setChunkForced, as /forceload, saved with the world
+expert: Can fail | not a chunk, neither loaded nor force_loaded given, one of them not true/false, loaded = true outside a task
+expert: Reload | loaded: every chunk is let go (load it again in a load handler); force_loaded: the chunk stays as it is
+expert: Time limit | checked: it calls into the game, so a script over script_time_limit stops here with the normal red error; waiting doesn't count
 status: unconfirmed
 ]]
 function lib.modify_chunk(a)
 	-- FORMAT: modify_chunk{} without { } or without a chunk
 	if type(a) ~= "table" or kind_of[a.chunk] ~= "chunk" then
-		error("modify_chunk{}: needs { chunk = chunk, force_loaded = true }", 2)
+		error("modify_chunk{}: needs { chunk = chunk, loaded = true }", 2)
 	end
 	I.only(a, "modify_chunk{}", MODIFY_CHUNK_TAKES, 2)
+	-- FORMAT: modify_chunk{ loaded = true } outside a task
+	if a.loaded == true and not I.can_wait() then
+		error("modify_chunk{ loaded = true } waits until the chunk is loaded, so it only works inside a task (an event"
+			.. " handler, a command or run{ })", 2)
+	end
 	local p = chunk_pos[a.chunk]
-	return J.chunk_modify(I.wire({ chunk = { slot_of[I.world_by_id(p[1])], p[2], p[3] }, force_loaded = a.force_loaded }))
+	local r = J.chunk_modify(I.wire({ chunk = { slot_of[I.world_by_id(p[1])], p[2], p[3] }, force_loaded = a.force_loaded,
+		loaded = a.loaded }))
+	if type(r) ~= "number" then return r end
+	local job = r
+	r = J.chunk_job(job)
+	while r == nil do
+		lib.wait("1t")
+		r = J.chunk_job(job)
+	end
+	return r
 end
 
 -- A chunk's world id, x and z (data.lua keeps c.data by them).
@@ -651,13 +673,14 @@ arg: pos | chunk_pos | Which chunk: chunk_pos(x, z), in chunks (block x // 16).
 returns: chunk
 field: world | world | Its world.
 field: pos | chunk_pos | Its position, in chunks.
-field: loaded | boolean | Whether it is loaded right now.
+field: loaded | boolean | Whether it is loaded right now. modify_chunk{ loaded = true } loads it without it ticking.
 field: entities | list of entity · nil | Every entity whose position is in this chunk, players too, as a new list each read; nil while the chunk isn't loaded.
 field: players | list of player · nil | The players standing in it; nil while it isn't loaded.
 field: block_entities | list of block · nil | Every block in it that has a block entity (chests, signs, heads, furnaces, ...); nil while it isn't loaded.
 field: force_loaded | boolean | Whether it is kept loaded (as /forceload). Also while unloaded. modify_chunk{ } changes it.
 field: inhabited_time | number · nil | Ticks players have spent in it all together (vanilla's InhabitedTime: it makes mobs harder); nil while it isn't loaded.
 field: slime_chunk | boolean | Whether slimes spawn in it below y 40 (vanilla's rule from the seed). Also while unloaded.
+field: generated | boolean | Whether the chunk exists: it was generated and finished, so it has blocks. Also while unloaded: then it reads the chunk's save to know (never generates one, never loads it into the world).
 field: data | table | Saved data of this chunk, a table that stays like server.data (it takes the same values, see server). It is saved inside the chunk itself, so it travels with the chunk: a chunk that is reset or regenerated loses it. Reading it needs the chunk loaded (else a red error: check chunk.loaded). Keep data of single blocks here too, under a key of your own, like chunk.data[x .. "," .. y .. "," .. z]. One text (a value or a key) can be at most 65535 bytes here, the most a chunk holds; a longer one is left out with a red error. chunk.data = { } starts over.
 set: data | chunk.data = { } (a new table; only while loaded)
 note: A table you keep (local data = chunk.data) stays the chunk's real data, also after the chunk unloads: changes are still saved (at the next autosave Lullaby loads the chunk in the background to write them) and chunk.data gives the same table when the chunk is back. So every chunk's data read since the last /lullaby reload stays in memory and is checked for changes when its world saves. Only if something else changed the chunk's saved data meanwhile (a world editing tool) the chunk's version wins: the old table is then emptied and locked, and using it is a red error. The same happens when the chunk's world unloads. /lullaby data chunk [path] shows the data of the chunk you stand in.
@@ -666,7 +689,7 @@ example:
   local chunk = player.location:chunk()
   if chunk.data.owner == nil then chunk.data.owner = player end
 expert: Thread | main thread, like every script
-expert: Cost | chunk( ): 0.5–2 µs, no Java; chunk.loaded 1–3 µs; chunk.entities 5 µs plus 1–3 µs per entity; chunk.data: the first read in a chunk 10–100 µs (it reads the chunk's saved data), then as any Lua table (guess, not measured)
+expert: Cost | chunk( ): 0.5–2 µs, no Java; chunk.loaded 1–3 µs; chunk.generated 1–3 µs while loaded, else it reads the save from the disk on the main thread, about 0.2–1 ms; chunk.entities 5 µs plus 1–3 µs per entity; chunk.data: the first read in a chunk 10–100 µs (it reads the chunk's saved data), then as any Lua table (guess, not measured)
 expert: Under the hood | world + chunk_pos in Lua; loaded: vanilla getChunkNow (never loads); entities: vanilla's entity lookup over the chunk's box, then kept if their chunk position matches; data: one entry "lullaby:data" in the chunk's plugin data (ChunkBukkitValues in the region file), written when the chunk unloads and when its world saves, only when it changed (nms/ChunkData.java)
 expert: Can fail | world not a world, pos not a chunk_pos; chunk.data while the chunk isn't loaded
 expert: Reload | chunk objects are made new after reload; chunk.data is written into the chunks before and read again after

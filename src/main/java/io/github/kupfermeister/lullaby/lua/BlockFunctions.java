@@ -131,8 +131,18 @@ final class BlockFunctions {
             L.push(io.github.kupfermeister.lullaby.nms.WorldFields.modifyWorld(Wire.read(L.toBuffer(1)), slots::get));
             return 1;
         });
+        // true or false when done, or a job number while modify_chunk{ loaded = true } loads the chunk
         add(lua, "chunk_modify", L -> {
-            L.push(io.github.kupfermeister.lullaby.nms.WorldFields.modifyChunk(Wire.read(L.toBuffer(1)), slots::get));
+            Object r = io.github.kupfermeister.lullaby.nms.WorldFields.modifyChunk(Wire.read(L.toBuffer(1)), slots::get);
+            if (r instanceof Integer job) L.push(job);
+            else L.push((Boolean) r);
+            return 1;
+        });
+        // a modify_chunk{ loaded = true } job: nil while it loads, else true (loaded and held) or false (never generated)
+        add(lua, "chunk_job", L -> {
+            Boolean r = io.github.kupfermeister.lullaby.nms.WorldFields.chunkJob((int) L.toInteger(1));
+            if (r == null) return 0;
+            L.push(r);
             return 1;
         });
     }

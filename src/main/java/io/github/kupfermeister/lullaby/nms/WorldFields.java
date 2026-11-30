@@ -143,13 +143,13 @@ public final class WorldFields {
 
     // ---- chunks ----
 
-    public enum ChunkField { PLAYERS, BLOCK_ENTITIES, FORCE_LOADED, INHABITED_TIME, SLIME_CHUNK }
+    public enum ChunkField { PLAYERS, BLOCK_ENTITIES, FORCE_LOADED, INHABITED_TIME, SLIME_CHUNK, GENERATED }
 
     public static String chunkFields() {
         return names(ChunkField.values());
     }
 
-    /** A chunk field; null if the chunk isn't loaded (slime_chunk and force_loaded work for unloaded chunks too). */
+    /** A chunk field; null if the chunk isn't loaded (slime_chunk, force_loaded and generated work for unloaded chunks too). */
     public static Object chunk(ResourceKey<Level> world, int x, int z, int number) {
         ServerLevel level = server().getLevel(world);
         if (level == null) return null;
@@ -159,6 +159,8 @@ public final class WorldFields {
             return WorldgenRandom.seedSlimeChunk(x, z, level.getSeed(), 987234911L).nextInt(10) == 0;
         }
         if (field == ChunkField.FORCE_LOADED) return level.getForceLoadedChunks().contains(ChunkPos.pack(x, z));
+        // Paper's own check: a loaded chunk at once; else its saved status (read from the disk now, never generates)
+        if (field == ChunkField.GENERATED) return level.getWorld().isChunkGenerated(x, z);
         LevelChunk chunk = level.getChunkSource().getChunkNow(x, z);
         if (chunk == null) return null;
         return switch (field) {
@@ -180,18 +182,35 @@ public final class WorldFields {
 
     /** modify_chunk{ chunk = c, force_loaded = } (the library sends the chunk as world slot, x, z). false: world not loaded. */
     @SuppressWarnings("unchecked")
-    public static boolean modifyChunk(Object wire, IntFunction<Object> slots) {
+    /**
+     * modify_chunk{ }: force_loaded (vanilla's /forceload: loaded and ticking, saved) and loaded (Lullaby's load-only
+     * hold, ChunkLoads.java: never ticks, never generates). Boolean.TRUE/FALSE when done, or a ChunkLoads job number
+     * while loaded = true still loads the chunk (Lua waits for it).
+     */
+    public static Object modifyChunk(Object wire, IntFunction<Object> slots) {
         Fields a = new Fields("modify_chunk{}", wire);
         List<Object> c = a.list("chunk");
         ResourceKey<Level> world = (ResourceKey<Level>) slots.apply(((Number) c.get(0)).intValue());
         int x = ((Number) c.get(1)).intValue(), z = ((Number) c.get(2)).intValue();
-        a.required("force_loaded", "true or false");
-        boolean forced = a.bool("force_loaded", false);
+        // FORMAT: modify_chunk{} without anything to change
+        if (!a.has("force_loaded") && !a.has("loaded")) a.required("loaded", "true or false (or force_loaded = true or false)");
+        Boolean forced = a.has("force_loaded") ? a.bool("force_loaded", false) : null;
+        Boolean loaded = a.has("loaded") ? a.bool("loaded", false) : null;
         a.done();
         ServerLevel level = server().getLevel(world);
-        if (level == null) return false;
-        level.setChunkForced(x, z, forced); // as /forceload: loads it now (true) and keeps it loaded
-        return true;
+        if (level == null) return Boolean.FALSE;
+        if (forced != null) level.setChunkForced(x, z, forced); // as /forceload: loads it now (true) and keeps it loaded
+        if (loaded == null) return Boolean.TRUE;
+        if (!loaded) {
+            ChunkLoads.release(level, x, z);
+            return Boolean.TRUE;
+        }
+        return ChunkLoads.hold(level, x, z);
+    }
+
+    /** A modify_chunk{ loaded = true } job's answer: null while it loads. */
+    public static Boolean chunkJob(int id) {
+        return ChunkLoads.job(id);
     }
 
     // ---- blocks ----

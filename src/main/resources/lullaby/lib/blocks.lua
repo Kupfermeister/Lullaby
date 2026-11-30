@@ -532,6 +532,74 @@ local BLOCK_META = {
 }
 I.object_meta.block = BLOCK_META
 
+--[[doc
+name: block_states( )
+kind: reading
+group: Blocks
+words: saved unloaded chunk read save file region disk scan many bulk offline far away
+syntax: block_states( world | text, { block_pos | vec3, ... } ) → { block_state | nil, ... }
+lead: The block states at many places at once, also in chunks that aren't loaded: those are read from the world's save without loading them, so nothing in the world wakes up. A loaded chunk is read as block.state reads it, and the answer is always the world as it is now (a chunk is saved when it unloads). Waits until every chunk is read, so it works only inside a task (an event handler, a command or run{ }); chunks it already has (loaded, or read recently) answer in the same tick.
+arg: 1 | world · text | The world, or its id.
+arg: 2 | list of block_pos · vec3 | The places (a vec3 means the block it is in).
+returns: list of block_state · nil (in the same order as the places; nil where the chunk was never generated or isn't finished, or the place is above or below the world)
+note: Fast when the places are close together: each chunk is read from the disk once (0.2–1 ms, on a background thread, the server doesn't wait), then every block in it costs a few µs. The last chunks read stay in memory (saved_block_cache in config.lua, default 256 chunks, roughly 5–20 MB), so reading the same area again is almost free. Thousands of places in thousands of different chunks every second keep a background thread busy and take a few ticks each time.
+example: run{ function()
+      local places = {}
+      for x = 0, 15 do places[#places + 1] = block_pos(x + 1000, 64, 2000) end
+      local states = block_states("overworld", places)
+      for i, pos in ipairs(places) do print(pos, states[i]) end
+  end }
+try: /lullaby run run{ function() print(block_states("overworld", { block_pos(5000, 64, 5000) })[1]) end }
+expert: Thread | main thread, like every script; the disk and decoding on background threads
+expert: Cost | loaded or remembered chunks 1–5 µs per place; a chunk from the disk 0.2–1 ms of background time, the answer a tick or a few later (guess, not measured)
+expert: Under the hood | Paper's region file reader (loadDataAsync, which also sees a save still being written), vanilla's data fixer for chunks from an older Minecraft, vanilla's block codec for each section; nms/SavedBlocks.java
+expert: Can fail | world not a loaded world or its id, places not a list of block_pos or vec3, used outside a task
+expert: Reload | a read still waiting ends with the reload (the task ends anyway); remembered chunks stay
+expert: Time limit | checked at each call into the game; waiting doesn't count
+status: unconfirmed
+]]
+function lib.block_states(w, places)
+	if type(w) == "string" then
+		local found = lib.world(w)
+		-- FORMAT: block_states( ) of a world id that isn't loaded
+		if not found then error("block_states: there is no loaded world \"" .. w .. "\"", 2) end
+		w = found
+	end
+	-- FORMAT: block_states( ) arguments of the wrong kind
+	if kind_of[w] ~= "world" then error("block_states: the world must be a world or its id, got " .. I.type_name(w), 2) end
+	if type(places) ~= "table" or debug_getmetatable(places) ~= nil then
+		error("block_states: the places must be a list of block_pos or vec3, got " .. I.type_name(places), 2)
+	end
+	-- FORMAT: block_states( ) outside a task
+	if not I.can_wait() then
+		error("block_states( ) waits for the disk, so it only works inside a task (an event handler, a command or run{ })", 2)
+	end
+	local flat, n = {}, #places
+	for i = 1, n do
+		local p = places[i]
+		local kind = I.type_name(p)
+		if kind ~= "block_pos" and kind ~= "vec3" then
+			error("block_states: places[" .. i .. "] must be a block_pos or vec3, got " .. kind, 2)
+		end
+		flat[#flat + 1], flat[#flat + 2], flat[#flat + 3] = p[1], p[2], p[3]
+	end
+	local r = J.saved_blocks_start(slot_of[w], I.wire(flat))
+	if type(r) == "number" then
+		local job = r
+		r = J.saved_blocks_poll(job)
+		while r == nil do
+			lib.wait("1t")
+			r = J.saved_blocks_poll(job)
+		end
+	end
+	local ids, out = I.decode(r), {}
+	for i = 1, n do
+		local id = ids[i]
+		if id then out[i] = I.block_state_by_id(id) end
+	end
+	return out
+end
+
 -- world: the world's full id; x, y, z: whole numbers in int range (checked by the caller).
 function I.block_at(world, x, y, z)
 	local key = world .. "|" .. x .. "|" .. y .. "|" .. z

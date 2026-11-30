@@ -643,7 +643,6 @@ public final class Engine {
         listeningEntities = false;
         listeningPlayers = false;
         worlds.forgetJobs();
-        io.github.kupfermeister.lullaby.nms.SavedBlocks.forgetJobs(); // block_states( ) reads of the old state
         if (commands != null) {
             commands.clear();
             commands = null;

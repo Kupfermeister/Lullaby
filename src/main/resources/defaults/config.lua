@@ -27,10 +27,6 @@ return {
   -- The same error repeating within this many seconds is counted instead of shown again.
   error_repeat_seconds = 1,
 
-  -- block_states( ) keeps the blocks of this many chunks it read from the save in memory, so reading the same area
-  -- again is almost free (roughly 20-80 KB per chunk). 0: keep none.
-  saved_block_cache = 256,
-
   -- Errors Lullaby itself catches and drops on purpose (a connection closed in between, a fallback). They are always
   -- counted: /lullaby silent lists them. true: also write them into the console (the first of each place with its
   -- details, then once a minute how many more came).

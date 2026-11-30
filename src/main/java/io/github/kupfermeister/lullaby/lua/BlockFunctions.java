@@ -101,31 +101,6 @@ final class BlockFunctions {
             L.push(id);
             return 1;
         });
-        // block_states( ) (nms/SavedBlocks.java): a world slot and a wire list x, y, z, x, y, z, ... -> the result as wire
-        // bytes (a state id or false per position) when it is there now, else a job number for saved_blocks_poll
-        add(lua, "saved_blocks_start", L -> {
-            Wire.Table t = (Wire.Table) Wire.read(L.toBuffer(2));
-            int[] xyz = new int[t.array.size()];
-            for (int i = 0; i < xyz.length; i++) xyz[i] = (int) Math.floor(((Number) t.array.get(i)).doubleValue());
-            @SuppressWarnings("unchecked")
-            Object r = io.github.kupfermeister.lullaby.nms.SavedBlocks.start(
-                    (net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level>) slots.get(slot(L, 1)), xyz);
-            if (r instanceof Integer job) L.push(job);
-            else L.push((java.nio.ByteBuffer) r);
-            return 1;
-        });
-        // a job number -> nil while it reads, else the wire bytes
-        add(lua, "saved_blocks_poll", L -> {
-            java.nio.ByteBuffer r = io.github.kupfermeister.lullaby.nms.SavedBlocks.poll((int) L.toInteger(1));
-            if (r == null) return 0;
-            L.push(r);
-            return 1;
-        });
-        // config saved_block_cache: chunks kept in memory
-        addFree(lua, "saved_blocks_cache", L -> {
-            io.github.kupfermeister.lullaby.nms.SavedBlocks.setCacheSize((int) L.toInteger(1));
-            return 0;
-        });
         // Chunks: a world slot and the chunk's x, z (a chunk object has no slot of its own, like a block).
         add(lua, "chunk_loaded", L -> {
             L.push(Entities.chunkLoaded(slots.get(slot(L, 1)), (int) L.toInteger(2), (int) L.toInteger(3)));

@@ -370,7 +370,6 @@ local DEFAULTS = {
 	file_safety = true,
 	file_whitelist = { "plugins/lullaby" },
 	error_repeat_seconds = 1,
-	saved_block_cache = 256, -- nms/SavedBlocks.java
 	particle_limit = 100000,
 	clientside_entity_limit = 1000000,
 	script_time_limit = 5,
@@ -635,7 +634,6 @@ function I.setup()
 	-- The exact error text of a script stopped by the time limit (Watchdog.java), so the pcall guards know it.
 	I.TIME_UP = J.set_time_limit(I.config.script_time_limit or 0)
 	J.set_error_window(tonumber(I.config.error_repeat_seconds) or 1)
-	J.saved_blocks_cache(tonumber(I.config.saved_block_cache) or 256)
 	I.data_setup(I.config) -- data.lua
 	I.blocks_setup(I.config)
 	local hardness = I.config.custom_hardness

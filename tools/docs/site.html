@@ -16,10 +16,10 @@
   --text: #e6e8ea; --dim: #868b91;
   --doing: #e07b4c;    /* fresh copper: { } functions */
   --reading: #5fb3a1;  /* oxidized copper: ( ) . : reading */
-  --type: #d4a84a;     /* gold: types */
+  --type: #d4a84a;     /* gold: types and warnings */
   --event: #a88bd6;    /* violet: events */
   --field: #8fb8de;    /* pale blue: argument / field names */
-  --warn: #ffaa00;     /* vanilla gold: warnings (jft 2026-11-30; brighter and more orange than the types' gold) */
+  --warn: var(--type); /* gold: warnings, the same gold as types (jft 2026-11-30) */
   --error: #ff5555;    /* vanilla red: errors */
   /* event status dots: gray until tested and measured, then copper (on{ } can change it) or teal (read only) */
   --dot-untested: #6b7076; --dot-changeable: var(--doing); --dot-readonly: var(--reading);
